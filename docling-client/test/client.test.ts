@@ -2397,3 +2397,42 @@ describe('v2.154.0 iWork input formats', () => {
     ]);
   });
 });
+
+describe('v2.155.0 Granite Docling v2 VLM presets', () => {
+  it.each(['granite_docling_v2_500m', 'granite_docling_v2_2b'])(
+    'forwards the %s preset ID unchanged in request options',
+    async preset => {
+      const transport = new ScriptedTransport(task('granite-v2-test', 'pending'));
+      const client = clientWith(transport);
+
+      await client.submitUrl(
+        'https://files.example.test/report.pdf',
+        { pipeline: 'vlm', vlm_pipeline_preset: preset },
+        { target: { kind: 'inbody' } }
+      );
+
+      const body = transport.requests[0]?.body as {
+        options: Record<string, unknown>;
+      };
+      expect(body.options.pipeline).toBe('vlm');
+      expect(body.options.vlm_pipeline_preset).toBe(preset);
+    }
+  );
+
+  it('rejects a Granite Docling v2 preset combined with a custom config', async () => {
+    const transport = new ScriptedTransport(task('granite-v2-conflict', 'pending'));
+    const client = clientWith(transport);
+
+    await expect(
+      client.submitUrl(
+        'https://files.example.test/report.pdf',
+        {
+          vlm_pipeline_preset: 'granite_docling_v2_2b',
+          vlm_pipeline_custom_config: { model_spec: { name: 'GraniteDoclingV2' } },
+        },
+        { target: { kind: 'inbody' } }
+      )
+    ).rejects.toThrow(DoclingProtocolError);
+    expect(transport.requests).toHaveLength(0);
+  });
+});

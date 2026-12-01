@@ -328,6 +328,18 @@ export function compileTimeParity(client: DoclingClient): unknown[] {
     'iwork_numbers',
   ];
 
+  // v2.155.0 parity: the Granite Docling v2 VLM presets are plain preset IDs on the
+  // wire, so they are accepted by `vlm_pipeline_preset` without a new enum.
+  // https://github.com/docling-project/docling/blob/v2.155.0/docling/datamodel/service/options.py#L791
+  const v2155VlmPresetOptions: ConvertDocumentsOptions = {
+    pipeline: 'vlm',
+    vlm_pipeline_preset: 'granite_docling_v2_2b',
+  };
+  const v2155VlmPresetOptionsSmall: ConvertDocumentsOptions = {
+    pipeline: 'vlm',
+    vlm_pipeline_preset: 'granite_docling_v2_500m',
+  };
+
   // v2.150.0 parity: verify all ConvertDocumentsOptions fields from
   // https://github.com/docling-project/docling/blob/v2.150.0/docling/datamodel/service/options.py#L302
   const fullOptionsV2150: ConvertDocumentsOptions = {
@@ -481,6 +493,8 @@ export function compileTimeParity(client: DoclingClient): unknown[] {
     fullOptionsV2150,
     clientOptionsV2153,
     v2154IworkFormats,
+    v2155VlmPresetOptions,
+    v2155VlmPresetOptionsSmall,
     acceptVersionHeader,
   ];
 }

@@ -1,7 +1,7 @@
 # Python client parity
 
-This document compares `@docling/docling-client` with Docling Python 2.154.0
-at commit `6b5ab0d`, specifically:
+This document compares `@docling/docling-client` with Docling Python 2.155.0
+at commit `4335cd3`, specifically:
 
 - `DoclingServiceClient`
 - `AsyncDoclingServiceClient`
@@ -160,6 +160,41 @@ High-level limits match Python:
 
 TypeScript restricts limit values to safe integers, which is stricter than
 Python's unbounded integer type.
+
+## Service client changes (v2.155.0)
+
+Python v2.155.0 at commit `4335cd3` adds no service-client or service-datamodel
+API surface. `DoclingServiceClient`, `AsyncDoclingServiceClient`, the watcher,
+scheduler, job, and exception modules, and the `docling.datamodel.service`
+models (`options.py`, `requests.py`, `responses.py`, `sources.py`, `targets.py`,
+`callbacks.py`, `chunking.py`, `tasks.py`) were re-checked against the
+TypeScript contracts. The `InputFormat`, `OutputFormat`, `ResponseFormat`,
+`VlmModelType`, `PdfBackend`, and `ProcessingPipeline` enums, the
+`ConvertDocumentsOptions` and `HeadingHierarchyOptions` fields, and the
+extension-to-format table are unchanged, so no TypeScript runtime behavior
+changed.
+
+The release's one feature is server-side: the Granite Docling v2 VLM presets
+(`granite_docling_v2_500m`, `granite_docling_v2_2b`) with MLX, doclang tasks,
+and a crop-based layout path. Presets travel as opaque strings in
+`vlm_pipeline_preset`, which the service resolves, so no new enum or option is
+needed. `vlm_pipeline_preset` now documents these IDs, and tests confirm they
+are forwarded unchanged and stay mutually exclusive with
+`vlm_pipeline_custom_config`. The remaining fixes (PPTX chart titles, table
+native line cells) have no service-client surface.
+
+| Python (v2.155.0)                             | TypeScript                                    | Wire key                                                 | Notes                                                           |
+| --------------------------------------------- | --------------------------------------------- | -------------------------------------------------------- | --------------------------------------------------------------- |
+| `ConvertDocumentsOptions.vlm_pipeline_preset` | `ConvertDocumentsOptions.vlm_pipeline_preset` | `vlm_pipeline_preset` (`granite_docling_v2_500m`, `_2b`) | Opaque string; JSDoc lists the new IDs; forwarding tests added. |
+| `ConvertDocumentsOptions` preset/custom check | `validateOptionExclusivity` (`sources.ts`)    | `vlm_pipeline_preset` / `vlm_pipeline_custom_config`     | Unchanged; conflict test uses a Granite Docling v2 preset.      |
+
+References:
+
+```
+https://github.com/docling-project/docling/blob/v2.155.0/docling/datamodel/service/options.py#L791
+https://github.com/docling-project/docling/blob/v2.155.0/docling/datamodel/service/options.py#L820
+https://github.com/docling-project/docling/blob/v2.155.0/docling/datamodel/service/options.py#L1077
+```
 
 ## Service client changes (v2.154.0)
 
