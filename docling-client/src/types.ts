@@ -322,6 +322,12 @@ export interface ConvertDocumentsOptions {
   vlm_pipeline_model_local?: VlmModelLocal | null;
   /** @deprecated Prefer vlm_pipeline_preset or vlm_pipeline_custom_config. */
   vlm_pipeline_model_api?: VlmModelApi | null;
+  /**
+   * Preset ID for the VLM pipeline (e.g. "default", "granite_docling",
+   * "granite_docling_v2_500m", "granite_docling_v2_2b"). Preset IDs are
+   * opaque strings resolved by the service. Mutually exclusive with
+   * vlm_pipeline_custom_config.
+   */
   vlm_pipeline_preset?: string | null;
   vlm_pipeline_custom_config?: Record<string, unknown> | null;
   picture_description_preset?: string | null;
