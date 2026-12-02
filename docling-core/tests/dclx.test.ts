@@ -211,6 +211,53 @@ describe('doclang archive', () => {
       )
     ).rejects.toThrow('exceeds size limit');
   });
+  // Python: test_doclang_archive_keeps_pages_without_content
+  it('keeps pages without content aligned with their page images', async () => {
+    const text = (n: number) =>
+      `<text><location value="5"/><location value="5"/><location value="10"/><location value="10"/>text on page ${n}</text>`;
+    // Pages 2 and 4 of 5 have no content, so their markers are adjacent or trailing.
+    const body = `${text(1)}<page_break/><page_break/>${text(3)}<page_break/><page_break/>${text(5)}`;
+    const doc = await deserializeDclx(
+      zip({
+        'document.xml': doclang(body),
+        ...Object.fromEntries(
+          [1, 2, 3, 4, 5].map(n => [`pages/${n}.png`, PNG])
+        ),
+      }),
+      opts
+    );
+    expect(Object.keys(doc.pages)).toEqual(['1', '2', '3', '4', '5']);
+    for (const page of Object.values(doc.pages))
+      expect(page.image?.size).toEqual({ width: 2, height: 3 });
+    expect(doc.texts.map(t => [t.text, t.prov?.[0].page_no])).toEqual([
+      ['text on page 1', 1],
+      ['text on page 3', 3],
+      ['text on page 5', 5],
+    ]);
+  });
+
+  // Python: test_doclang_archive_pairs_page_images_with_pages_not_starting_at_one
+  it('pairs each page with the image of its own number', async () => {
+    const png = (width: number) => {
+      const bytes = Uint8Array.from(PNG);
+      new DataView(bytes.buffer).setUint32(16, width);
+      return bytes;
+    };
+    const doc = await deserializeDclx(
+      zip({
+        'document.xml': doclang(
+          '<text>a</text><page_break/><text>b</text><page_break/><text>c</text>'
+        ),
+        'pages/1.png': png(10),
+        'pages/2.png': png(20),
+        'pages/3.png': png(30),
+      }),
+      opts
+    );
+    expect(Object.values(doc.pages).map(p => p.image?.size?.width)).toEqual([
+      10, 20, 30,
+    ]);
+  });
 });
 
 describe('deserializeDclx track media', () => {
