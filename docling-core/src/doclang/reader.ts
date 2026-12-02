@@ -1,6 +1,6 @@
 /**
  * DocLang -> DoclingDocument. A port of docling-core's `DocLangDocDeserializer`
- * (v2.108.0) that works directly on DOM nodes.
+ * (v2.109.0) that works directly on DOM nodes.
  *
  * Method names follow the Python ones (`_parse_text_like` -> `parseTextLike`)
  * so the two stay easy to compare.
@@ -96,7 +96,7 @@ const isFormatChild = tags(
 );
 /** Inline markup of a float satellite, i.e. not nested block content. */
 const isSatelliteInline = tags(
-  'bold italic underline strikethrough subscript superscript br content'
+  'bold italic underline strikethrough subscript superscript br content rtl'
 );
 
 /** Milliseconds per timestamp unit of a `<track>` cue block (`_TIMESTAMP_UNIT_MSECS`). */
@@ -706,7 +706,9 @@ export class Reader {
     const provs = this.extractProvenance(el);
     const layer = this.extractLayer(el);
     const text = getText(el);
-    if (!text) return;
+    const threadId = threadIdOf(split(el)[0]);
+    // An element without any content is an empty heading, as for text-like elements.
+    if (!text && (threadId || !isEmptyTextBlock(el))) return;
     // Flattening a heading with linked runs discards each run's target. The
     // runs then carry the links, including the heading's own.
     const body = split(el)[1];
@@ -718,7 +720,6 @@ export class Reader {
     const headingLink =
       hasLinkedRuns || field ? undefined : extractHyperlink(el);
     const host = el.tagName;
-    const threadId = threadIdOf(split(el)[0]);
     const existing = this.threadItem<TextItemLike>(threadId, host);
     if (existing) return this.mergeThreadedTextItem(existing, text, provs);
     // Level 1 maps to a title, level > 1 to a section header of level - 1.

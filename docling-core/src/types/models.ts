@@ -640,13 +640,25 @@ export interface CodeItem extends FloatingItem {
 // Table items
 // ---------------------------------------------------------------------------
 
+/**
+ * A cell of a table, positioned in the table grid by row and column offsets.
+ *
+ * The offset ranges are half-open: a cell covers the rows from
+ * `start_row_offset_idx` up to, but not including, `end_row_offset_idx`, and
+ * likewise for columns. The offsets are non-negative and an end offset is never
+ * smaller than its start offset; the Python model rejects anything else.
+ */
 export interface TableCell {
   bbox?: BoundingBox | null;
   row_span?: number;
   col_span?: number;
+  /** Index of the first row covered by the cell (inclusive, 0-based). */
   start_row_offset_idx: number;
+  /** Index of the last row covered by the cell (exclusive, 0-based). */
   end_row_offset_idx: number;
+  /** Index of the first column covered by the cell (inclusive, 0-based). */
   start_col_offset_idx: number;
+  /** Index of the last column covered by the cell (exclusive, 0-based). */
   end_col_offset_idx: number;
   text: string;
   column_header?: boolean;

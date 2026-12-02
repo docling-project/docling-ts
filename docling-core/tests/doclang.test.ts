@@ -532,3 +532,24 @@ describe('doclang hyperlinks', () => {
     expect(doc.groups?.[0].parent?.$ref).toBe(title.self_ref);
   });
 });
+
+describe('empty headings (v2.109.0)', () => {
+  const read = (xml: string) =>
+    deserializeDocLang(`<doclang>${xml}</doclang>`, { DOMParser });
+
+  it('keeps empty and whitespace-only headings', () => {
+    const doc = read(
+      '<heading level="1"> </heading><heading level="2"></heading>'
+    );
+    expect(doc.texts?.map(t => [t.label, t.text])).toEqual([
+      ['title', ''],
+      ['section_header', ''],
+    ]);
+  });
+  it('keeps an empty field heading', () => {
+    const doc = read('<field_heading></field_heading>');
+    expect(doc.texts?.map(t => [t.label, t.text])).toEqual([
+      ['field_heading', ''],
+    ]);
+  });
+});
