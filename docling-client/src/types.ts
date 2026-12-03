@@ -325,7 +325,10 @@ export interface ConvertDocumentsOptions {
   /**
    * Preset ID for the VLM pipeline (e.g. "default", "granite_docling",
    * "granite_docling_v2_500m", "granite_docling_v2_2b"). Preset IDs are
-   * opaque strings resolved by the service. Mutually exclusive with
+   * opaque strings resolved by the service. As of Docling v2.156.0 the
+   * service-side default VLM preset is "granite_docling_v2_500m", so omitting
+   * this field (or sending "default") selects Granite Docling v2 500M unless
+   * the service administrator configures otherwise. Mutually exclusive with
    * vlm_pipeline_custom_config.
    */
   vlm_pipeline_preset?: string | null;

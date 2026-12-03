@@ -339,6 +339,15 @@ export function compileTimeParity(client: DoclingClient): unknown[] {
     pipeline: 'vlm',
     vlm_pipeline_preset: 'granite_docling_v2_500m',
   };
+  // v2.156.0 parity: Granite Docling v2 500M becomes the service-side default VLM
+  // preset. The wire contract is unchanged: `vlm_pipeline_preset` stays an optional
+  // opaque string, so both the omitted default and the explicit "default" ID type-check.
+  // https://github.com/docling-project/docling/blob/v2.156.0/docling/datamodel/service/options.py#L791
+  const v2156VlmDefaultPresetOptions: ConvertDocumentsOptions = {
+    pipeline: 'vlm',
+    vlm_pipeline_preset: 'default',
+  };
+  const v2156VlmOmittedPresetOptions: ConvertDocumentsOptions = { pipeline: 'vlm' };
 
   // v2.150.0 parity: verify all ConvertDocumentsOptions fields from
   // https://github.com/docling-project/docling/blob/v2.150.0/docling/datamodel/service/options.py#L302
@@ -495,6 +504,8 @@ export function compileTimeParity(client: DoclingClient): unknown[] {
     v2154IworkFormats,
     v2155VlmPresetOptions,
     v2155VlmPresetOptionsSmall,
+    v2156VlmDefaultPresetOptions,
+    v2156VlmOmittedPresetOptions,
     acceptVersionHeader,
   ];
 }
