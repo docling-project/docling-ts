@@ -1,7 +1,7 @@
 # Python client parity
 
-This document compares `@docling/docling-client` with Docling Python 2.155.0
-at commit `4335cd3`, specifically:
+This document compares `@docling/docling-client` with Docling Python 2.156.0
+at commit `24b03bb`, specifically:
 
 - `DoclingServiceClient`
 - `AsyncDoclingServiceClient`
@@ -160,6 +160,42 @@ High-level limits match Python:
 
 TypeScript restricts limit values to safe integers, which is stricter than
 Python's unbounded integer type.
+
+## Service client changes (v2.156.0)
+
+Python v2.156.0 at commit `24b03bb` adds no service-client or service-datamodel
+API surface. `DoclingServiceClient`, `AsyncDoclingServiceClient`, the watcher,
+scheduler, job, and exception modules, and the `docling.datamodel.service`
+models (`options.py`, `requests.py`, `responses.py`, `sources.py`, `targets.py`,
+`callbacks.py`, `chunking.py`, `tasks.py`) were re-checked against the
+TypeScript contracts. The `InputFormat`, `OutputFormat`, `ResponseFormat`,
+`VlmModelType`, `InferenceFramework`, and `TransformersModelType` enums and the
+`ConvertDocumentsOptions` fields are unchanged, so no TypeScript runtime
+behavior changed.
+
+The release's one feature is server-side: Granite Docling v2 500M
+(`granite_docling_v2_500m`) becomes the default VLM preset
+(the `PipelineOptions.vlm_options` default).
+The service resolves the `default` preset and an omitted `vlm_pipeline_preset`
+itself, so the TypeScript client sends no preset unless the caller sets one and
+needs no new enum or option. `vlm_pipeline_preset` JSDoc now documents the new
+default, and tests confirm that an omitted preset is not injected and an
+explicit `"default"` is forwarded unchanged. The remaining changes (MinerU
+equation delimiters, backend serializer alignment, MLX multi-token-prediction
+decoding) have no service-client surface.
+
+| Python (v2.156.0)                              | TypeScript                                    | Wire key              | Notes                                                                   |
+| ---------------------------------------------- | --------------------------------------------- | --------------------- | ----------------------------------------------------------------------- |
+| `ConvertDocumentsOptions.vlm_pipeline_preset`  | `ConvertDocumentsOptions.vlm_pipeline_preset` | `vlm_pipeline_preset` | Opaque string; JSDoc documents the new service-side default preset.     |
+| `PipelineOptions` default `vlm_options` preset | none (server-side)                            | n/a                   | Not injected by the client; tests cover omitted and `"default"` values. |
+
+References:
+
+```
+https://github.com/docling-project/docling/blob/v2.156.0/docling/datamodel/service/options.py#L791
+https://github.com/docling-project/docling/blob/v2.156.0/docling/datamodel/pipeline_options.py#L1391
+https://github.com/docling-project/docling/blob/v2.156.0/docling/datamodel/pipeline_options.py#L1765
+```
 
 ## Service client changes (v2.155.0)
 

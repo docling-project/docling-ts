@@ -2436,3 +2436,38 @@ describe('v2.155.0 Granite Docling v2 VLM presets', () => {
     expect(transport.requests).toHaveLength(0);
   });
 });
+
+describe('v2.156.0 default VLM preset', () => {
+  it('does not inject a client-side VLM preset when none is configured', async () => {
+    const transport = new ScriptedTransport(task('vlm-default-omitted', 'pending'));
+    const client = clientWith(transport);
+
+    await client.submitUrl(
+      'https://files.example.test/report.pdf',
+      { pipeline: 'vlm' },
+      { target: { kind: 'inbody' } }
+    );
+
+    const body = transport.requests[0]?.body as {
+      options: Record<string, unknown>;
+    };
+    expect(body.options.pipeline).toBe('vlm');
+    expect(body.options).not.toHaveProperty('vlm_pipeline_preset');
+  });
+
+  it('forwards the explicit "default" preset ID unchanged', async () => {
+    const transport = new ScriptedTransport(task('vlm-default-explicit', 'pending'));
+    const client = clientWith(transport);
+
+    await client.submitUrl(
+      'https://files.example.test/report.pdf',
+      { pipeline: 'vlm', vlm_pipeline_preset: 'default' },
+      { target: { kind: 'inbody' } }
+    );
+
+    const body = transport.requests[0]?.body as {
+      options: Record<string, unknown>;
+    };
+    expect(body.options.vlm_pipeline_preset).toBe('default');
+  });
+});
