@@ -41,8 +41,13 @@ export const isVirtualInline = tags(
 /** Semantic elements inline within a virtual `<text>` (`_VIRTUAL_TEXT_SEMANTIC_TAGS`). */
 export const isVirtualSemantic = tags('code formula');
 
-/** Left as written by the whitespace rules (`_WHITESPACE_OPAQUE_TAGS`): foreign markup and tracks. */
-export const isWhitespaceOpaque = tags('custom track');
+/** Left as written by the whitespace rules (`_WHITESPACE_OPAQUE_TAGS`): foreign markup. */
+export const isWhitespaceOpaque = tags('custom');
+
+/** The parts of a `<track>` body that delimit its turns (`_TRACK_TURN_DELIMITER_TAGS`). */
+export const isTrackTurnDelimiter = tags(
+  'cover bdiv hours minutes seconds msecs chapter frame audio voice'
+);
 
 /** Inline markup in a field's `<key>` or `<value>` body (`_FIELD_INLINE_BODY_TAGS`). */
 export const isFieldInline = tags(
@@ -75,7 +80,7 @@ export const isOtsl = tags('fcel ecel lcel ucel xcel nl ched rhed srow corn');
  * child items, never "virtual text".
  */
 export const isSemanticOrGrouping = tags(
-  'heading text caption footnote page_header page_footer picture field_region field_item field_heading hint formula code checkbox list table tabular group'
+  'heading text caption footnote page_header page_footer picture field_region field_item field_heading hint formula code checkbox list table tabular track cover frame audio voice chapter group'
 );
 
 export const LAYERS = words('body furniture background invisible notes');
