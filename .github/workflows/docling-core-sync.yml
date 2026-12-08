@@ -118,7 +118,9 @@ jobs:
 
       - name: Install Bob Shell
         if: steps.pr_check.outputs.should_sync == 'true'
-        run: curl -fsSL https://bob.ibm.com/download/bobshell.sh | bash -s -- --pm npm
+        run: |
+          npm install -g @ibm/bob@2
+          bob --version
 
       - name: Install docling-core dependencies
         if: steps.pr_check.outputs.should_sync == 'true'
