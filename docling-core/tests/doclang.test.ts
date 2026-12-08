@@ -147,13 +147,19 @@ describe('doclang <track>', () => {
   const cues = (
     doc: ReturnType<typeof deserializeDocLang>,
     index = 0
-  ): [string, string, number, number, string | undefined][] => {
+  ): [
+    string,
+    string,
+    number | undefined,
+    number | undefined,
+    string | undefined,
+  ][] => {
     const all: Node[] = [...(doc.texts ?? []), ...(doc.pictures ?? [])];
     return (doc.tracks?.[index].children ?? []).map(({ $ref }) => {
       const item = all.find(n => n.self_ref === $ref)!;
       const src = item.source![0] as {
-        start_time: number;
-        end_time: number;
+        start_time?: number;
+        end_time?: number;
         voice?: string;
       };
       return [
@@ -255,16 +261,48 @@ describe('doclang <track>', () => {
     }
   );
 
-  it('warns about a block without a start time and reads an end before the start as an instant', () => {
+  it('reads an end before the start as an instant', () => {
     const { doc, warnings } = read(
-      '<track><bdiv/>no time' +
-        "<bdiv/><seconds value='5'/><seconds value='2'/>back</track>"
+      "<track><bdiv/><seconds value='5'/><seconds value='2'/>back</track>"
     );
     expect(warnings).toEqual([
-      '<track> cue block without a start time; skipped',
       '<track> cue block ends before it starts; read as an instant',
     ]);
     expect(cues(doc)).toEqual([['TextItem', 'back', 5, 5, undefined]]);
+  });
+
+  it('keeps a cue block without a time as an untimed cue', () => {
+    const { doc, warnings } = read(
+      '<track><bdiv/><voice>user</voice>How is interest computed?' +
+        '<bdiv/><voice>assistant</voice>Compound.' +
+        "<bdiv/><seconds value='4'/>timed</track>"
+    );
+    expect(warnings).toEqual([]);
+    expect(cues(doc)).toEqual([
+      ['TextItem', 'How is interest computed?', undefined, undefined, 'user'],
+      ['TextItem', 'Compound.', undefined, undefined, 'assistant'],
+      ['TextItem', 'timed', 4, 4, undefined],
+    ]);
+    // Python's `export_to_dict()` omits the times of an untimed cue
+    expect(doc.texts?.[0].source).toEqual([{ kind: 'track', voice: 'user' }]);
+  });
+
+  it('keeps an empty untimed block as an empty untimed cue', () => {
+    const { doc } = read('<track><bdiv/></track>');
+    expect(cues(doc)).toEqual([
+      ['TextItem', '', undefined, undefined, undefined],
+    ]);
+  });
+
+  it('skips the frame of a cue block without a start time', () => {
+    const { doc, warnings } = read('<track><bdiv/><frame/>Hello</track>');
+    expect(warnings).toEqual([
+      '<frame> in a <track> cue block without a start time is not supported yet; skipped',
+    ]);
+    expect(doc.pictures ?? []).toHaveLength(0);
+    expect(cues(doc)).toEqual([
+      ['TextItem', 'Hello', undefined, undefined, undefined],
+    ]);
   });
 
   it('reads non-ASCII digit values like Python', () => {
@@ -317,6 +355,133 @@ describe('doclang <track>', () => {
     expect(doc.texts?.find(t => t.label === 'caption')?.text).toBe(
       'Talk title'
     );
+  });
+
+  it('gives a virtual text turn the location of its element head', () => {
+    const { doc } = read(
+      '<track><bdiv/><seconds value="1"/><voice>Ann</voice>' +
+        '<location value="1"/><location value="2"/><location value="3"/><location value="4"/>' +
+        'Hello</track>'
+    );
+    expect(doc.texts).toHaveLength(1);
+    expect(doc.texts?.[0].text).toBe('Hello');
+    expect(doc.texts?.[0].prov).toEqual([
+      {
+        page_no: 1,
+        bbox: { l: 1, t: 2, r: 3, b: 4, coord_origin: 'TOPLEFT' },
+        charspan: [0, 0],
+      },
+    ]);
+  });
+
+  describe('turns of semantic elements (DocLang 0.11)', () => {
+    const turn = (body: string) =>
+      read(
+        `<track><bdiv/><seconds value="1"/><voice>Ann</voice>${body}</track>`
+      ).doc;
+    const source = { kind: 'track', start_time: 1, end_time: 1, voice: 'Ann' };
+
+    it('reads text, formula and code elements as cues with the turn source', () => {
+      const doc = turn(
+        '<text>Einstein wrote:</text><formula>E = mc^2</formula><code><content>print(1)</content></code>'
+      );
+      expect(doc.texts?.map(t => [t.label, t.text, t.parent?.$ref])).toEqual([
+        ['text', 'Einstein wrote:', '#/tracks/0'],
+        ['formula', 'E = mc^2', '#/tracks/0'],
+        ['code', 'print(1)', '#/tracks/0'],
+      ]);
+      for (const t of doc.texts ?? []) expect(t.source).toEqual([source]);
+    });
+
+    it('is not a virtual text when it starts with a semantic element', () => {
+      const doc = turn('<text>After <formula>n</formula> years:</text>');
+      expect(doc.texts?.map(t => t.label)).toEqual(['text', 'formula', 'text']);
+      expect(doc.groups?.map(g => g.label)).toEqual(['inline']);
+      expect(doc.tracks?.[0].children).toHaveLength(1);
+    });
+
+    it('gives the members of a list the source of the turn', () => {
+      const doc = turn('<list><ldiv/>one<ldiv/>two</list>');
+      expect(doc.groups?.map(g => [g.label, g.source])).toEqual([
+        ['list', undefined],
+      ]);
+      expect(doc.texts?.map(t => [t.label, t.source])).toEqual([
+        ['list_item', [source]],
+        ['list_item', [source]],
+      ]);
+    });
+
+    it('gives tables and pictures the source of the turn', () => {
+      const doc = turn('<table><fcel/>a<fcel/>b<nl/></table><picture/>');
+      expect(doc.tables?.[0].source).toEqual([source]);
+      expect(doc.pictures?.[0].source).toEqual([source]);
+      expect(doc.tracks?.[0].children.map(c => c.$ref)).toEqual([
+        '#/tables/0',
+        '#/pictures/0',
+      ]);
+    });
+
+    it('reads a nested track as a cue with the turn source', () => {
+      const doc = turn('<track><bdiv/><seconds value="2"/>Inner</track>');
+      expect(doc.tracks).toHaveLength(2);
+      expect(doc.tracks?.[1].parent?.$ref).toBe('#/tracks/0');
+      expect(doc.tracks?.[1].source).toEqual([source]);
+      expect(doc.texts?.[0].parent?.$ref).toBe('#/tracks/1');
+    });
+
+    it('gives the elements of a block without a time an untimed source', () => {
+      const { doc } = read(
+        '<track><bdiv/><voice>assistant</voice><text>After <formula>n</formula> years:</text></track>'
+      );
+      expect(doc.texts?.[0].source).toEqual([
+        { kind: 'track', voice: 'assistant' },
+      ]);
+    });
+
+    it('takes the layer of the track unless the element has its own', () => {
+      const { doc } = read(
+        '<track><layer value="furniture"/><bdiv/><voice>Ann</voice>' +
+          '<text>a</text><text><layer value="notes"/>b</text></track>'
+      );
+      expect(doc.texts?.map(t => t.content_layer)).toEqual([
+        'furniture',
+        'notes',
+      ]);
+    });
+
+    it('applies the whitespace rules to the elements of a turn', () => {
+      const doc = turn('<text>\n  a \t\n b  </text>');
+      expect(doc.texts?.map(t => t.text)).toEqual(['a b']);
+    });
+
+    it('collapses the whitespace of a virtual text turn like the deserializer does', () => {
+      const doc = turn('  a \n b  ');
+      expect(doc.texts?.map(t => t.text)).toEqual(['a b']);
+    });
+  });
+});
+
+describe('rich table cells (v2.110.0)', () => {
+  it('keeps the header flags of a rich cell', () => {
+    const doc = deserializeDocLang(
+      '<doclang><table><ched/><text>a</text><text>b</text><rhed/><text>c</text><srow/><text>d</text><corn/><text>e</text><fcel/><text>f</text><nl/></table></doclang>',
+      { DOMParser }
+    );
+    const cells = doc.tables?.[0].data.table_cells ?? [];
+    expect(
+      cells.map(c => [
+        'ref' in c && !!c.ref,
+        c.column_header,
+        c.row_header,
+        c.row_section,
+      ])
+    ).toEqual([
+      [true, true, false, false],
+      [true, false, true, false],
+      [true, false, false, true],
+      [true, true, true, false],
+      [true, false, false, false],
+    ]);
   });
 });
 

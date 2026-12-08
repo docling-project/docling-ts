@@ -30,7 +30,7 @@ const options = (
   onWarning,
 });
 
-// Fresh `export_to_dict()` of the Python DocLangDocDeserializer (v2.109.0) for
+// Fresh `export_to_dict()` of the Python DocLangDocDeserializer (v2.110.0) for
 // the input of every upstream DocLang test. Regenerate with the capture plugin
 // described in the PR body.
 describe('upstream DocLang test inputs', () => {

@@ -20,6 +20,7 @@ import {
 import {
   isHead,
   isRawText,
+  isTrackTurnDelimiter,
   isVirtualInline,
   isVirtualSemantic,
   isWhitespaceOpaque,
@@ -40,6 +41,10 @@ type Visit = (nodes: XNode[]) => void;
 /** Call `visit` with the nodes of each text block under `el`, innermost first. */
 function forEachTextBlock(el: XEl, visit: Visit): void {
   if (isWhitespaceOpaque(el)) return;
+  if (el.tagName === 'track') {
+    forEachTrackTextBlock(el, visit);
+    return;
+  }
   if (isRawText(el)) {
     visit(kids(el));
     return;
@@ -67,6 +72,26 @@ function forEachTextBlock(el: XEl, visit: Visit): void {
     if (isEl(n)) forEachTextBlock(n, visit);
   }
   visitSegment();
+}
+
+/**
+ * Visit the text blocks of the semantic elements of the turns of a `<track>`.
+ * The virtual `<text>` of a turn, and the other parts of a cue block, are left
+ * as written: the deserializer reads them itself.
+ */
+function forEachTrackTextBlock(el: XEl, visit: Visit): void {
+  let turn: XNode[] = [];
+  const visitTurn = () => {
+    if (!isVirtualText(turn))
+      for (const n of turn)
+        if (isEl(n) && !isHead(n)) forEachTextBlock(n, visit);
+    turn = [];
+  };
+  for (const n of kids(el)) {
+    if (isEl(n) && isTrackTurnDelimiter(n)) visitTurn();
+    else turn.push(n);
+  }
+  visitTurn();
 }
 
 /** A flattened text-block entry: a text node, `<content>`, or any other visible item. */

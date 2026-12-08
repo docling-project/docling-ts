@@ -1,11 +1,11 @@
 /**
  * DocLang -> DoclingDocument. A port of docling-core's `DocLangDocDeserializer`
- * (v2.109.0) that works directly on DOM nodes.
+ * (v2.110.0) that works directly on DOM nodes.
  *
  * Method names follow the Python ones (`_parse_text_like` -> `parseTextLike`)
  * so the two stay easy to compare.
  */
-import { iterateDocumentItems } from '../index';
+import { iterateDocumentItems, resolveDocumentItem } from '../index';
 import {
   type CodeItem,
   type ContentLayer,
@@ -18,6 +18,7 @@ import {
   type RefItem,
   type TableItem,
   type TrackItem,
+  type TrackSource,
   isDocling,
 } from '../types';
 import {
@@ -413,6 +414,12 @@ function otslParts(nodes: XNode[]): XNode[] {
   return out;
 }
 const tokenOf = (n?: XNode) => (isEl(n) && isOtsl(n) ? n.tagName : undefined);
+
+/** Drop the leading element-head tokens and whitespace of a virtual-text body. */
+function contentNodesAfterHead(nodes: XNode[]): XNode[] {
+  const i = nodes.findIndex(n => !(blank(n) || (isEl(n) && isHead(n))));
+  return i < 0 ? [] : nodes.slice(i);
+}
 
 /** Is the content after an `<ldiv>` virtual text (vs. real child elements)? */
 function isListItemVirtualText(nodes: XNode[]): boolean {
@@ -973,10 +980,15 @@ export class Reader {
   }
 
   /** Set the content layer of `root` and everything below it. */
-  private setLayer(root: NodeItem, layer: ContentLayer) {
+  private setLayer(
+    root: NodeItem,
+    layer: ContentLayer,
+    traversePictures = false
+  ) {
     for (const [item] of iterateDocumentItems(this.doc.toJSON(), {
       root,
       withGroups: true,
+      traversePictures,
       includedContentLayers: ALL_LAYERS,
     }))
       item.content_layer = layer;
@@ -1160,7 +1172,10 @@ export class Reader {
     if (block) this.parseTrackCueBlock(track, block);
   }
 
-  /** Parse one cue block (`<bdiv/>` and what follows it) into cue items of the track. */
+  /**
+   * Parse one cue block (`<bdiv/>` and what follows it) into cue items of the
+   * track. A block without a time gives untimed cues.
+   */
   private parseTrackCueBlock(track: TrackItem, nodes: XNode[]) {
     const runs: number[] = [];
     let run: Record<string, number> = {};
@@ -1200,16 +1215,20 @@ export class Reader {
       } else if (content.length) content.push(node);
     }
     endRun();
-    if (!runs.length) {
-      this.warn('<track> cue block without a start time; skipped');
-      return;
-    }
-    const start = runs[0];
+    const timed = runs.length > 0;
+    const start = timed ? runs[0] : 0;
     let end = runs.length > 1 ? runs[1] : start; // without an end time, the block is an instant
     if (end < start) {
       this.warn('<track> cue block ends before it starts; read as an instant');
       end = start;
     }
+
+    const cueSource = (voice: string | undefined): TrackSource => ({
+      kind: 'track',
+      // a cue block without timing has no times
+      ...(timed && { start_time: start / 1000, end_time: end / 1000 }),
+      ...(voice !== undefined && { voice }),
+    });
 
     let voice: string | undefined;
     let turn: XNode[] = [];
@@ -1217,26 +1236,23 @@ export class Reader {
     let hasItems = false;
 
     const addTurn = () => {
-      const text = this.trackTurnText(turn);
-      if (!text && !inTurn) return;
-      this.doc.text('text', text, {
-        parent: track,
-        layer: track.content_layer,
-        source: [
-          {
-            kind: 'track',
-            start_time: start / 1000,
-            end_time: end / 1000,
-            ...(voice !== undefined && { voice }),
-          },
-        ],
-      });
-      hasItems = true;
+      if (this.isTrackTurnVirtualText(turn)) {
+        hasItems =
+          this.addTrackTurnVirtualText(track, turn, cueSource(voice), inTurn) ||
+          hasItems;
+      } else {
+        this.addTrackTurnElements(track, turn, cueSource(voice));
+        hasItems = true;
+      }
     };
 
     for (const node of content) {
       const name = isEl(node) ? node.tagName : undefined;
-      if (name === 'frame') {
+      if (name === 'frame' && !timed) {
+        this.warn(
+          '<frame> in a <track> cue block without a start time is not supported yet; skipped'
+        );
+      } else if (name === 'frame') {
         const frameEl = node as XEl;
         const captions = this.extractCaptions(frameEl);
         const frame = this.doc.picture({
@@ -1264,6 +1280,86 @@ export class Reader {
     // a block without a turn or a frame keeps its time as an empty turn
     inTurn = inTurn || !hasItems;
     addTurn();
+  }
+
+  /**
+   * Is the content of a transcript turn a virtual `<text>`, as in a list item?
+   * A turn without content counts as an empty virtual `<text>`.
+   */
+  private isTrackTurnVirtualText(nodes: XNode[]): boolean {
+    return !firstNonWhitespace(nodes) || isListItemVirtualText(nodes);
+  }
+
+  /**
+   * Add the virtual `<text>` of a turn as a text cue; its element head gives
+   * its location. Returns whether a cue was added: a turn without text is kept
+   * only when `force` is set.
+   */
+  private addTrackTurnVirtualText(
+    track: TrackItem,
+    nodes: XNode[],
+    source: TrackSource,
+    force: boolean
+  ): boolean {
+    const head: XNode[] = [];
+    for (const n of nodes) {
+      if (isEl(n) && isHead(n)) head.push(n);
+      else if (!blank(n)) break;
+    }
+    const text = this.trackTurnText(contentNodesAfterHead(nodes));
+    if (!text && !head.length && !force) return false;
+    this.doc.text('text', text, {
+      parent: track,
+      prov: this.provenanceFromLocations(head),
+      layer: track.content_layer,
+      source: [source],
+    });
+    return true;
+  }
+
+  /**
+   * Add the semantic elements of a turn as cues of the track, each with the
+   * source of the turn. A group has no source, so the members of a group (e.g.
+   * the items of a list) carry it. An element without a layer of its own takes
+   * the layer of the track.
+   */
+  private addTrackTurnElements(
+    track: TrackItem,
+    nodes: XNode[],
+    source: TrackSource
+  ) {
+    for (const node of nodes) {
+      if (!isEl(node)) continue; // raw text only occurs in a virtual <text>
+      const first = track.children?.length ?? 0;
+      this.dispatch(node, track);
+      const inheritLayer = this.extractLayer(node) === undefined;
+      for (const childRef of (track.children ?? []).slice(first))
+        this.setTrackTurnSource(
+          resolveDocumentItem(this.doc.toJSON(), childRef),
+          source,
+          inheritLayer ? track.content_layer : undefined
+        );
+    }
+  }
+
+  /**
+   * Give an item of a turn the source of the turn (through groups, to their
+   * members) and a layer.
+   */
+  private setTrackTurnSource(
+    item: NodeItem,
+    source: TrackSource,
+    layer: ContentLayer | undefined
+  ) {
+    if (layer) this.setLayer(item, layer, true);
+    if (isDocling.DocItem(item)) item.source = [source];
+    else if (isDocling.GroupItem(item))
+      for (const childRef of item.children ?? [])
+        this.setTrackTurnSource(
+          resolveDocumentItem(this.doc.toJSON(), childRef),
+          source,
+          undefined
+        );
   }
 
   /** The text of a transcript turn: whitespace collapsed, except inside `<content>`. */
@@ -1519,6 +1615,11 @@ export class Reader {
           bbox,
         };
 
+        const flags = {
+          column_header: t === 'ched' || t === 'corn',
+          row_header: t === 'rhed' || t === 'corn',
+          row_section: t === 'srow',
+        };
         const els = parts.filter(isEl);
         if (els.length && owner) {
           const virtual = isVirtualText(parts);
@@ -1529,16 +1630,9 @@ export class Reader {
           );
           if (virtual) this.parseInlineRuns(parts, group);
           else els.forEach(e => this.dispatch(e, group));
-          cells.push(cell({ ...pos, ref: ref(group) }));
-        } else
-          cells.push(
-            cell({
-              ...pos,
-              column_header: t === 'ched' || t === 'corn',
-              row_header: t === 'rhed' || t === 'corn',
-              row_section: t === 'srow',
-            })
-          );
+          // a rich cell keeps the header flags of its token
+          cells.push(cell({ ...pos, ...flags, ref: ref(group) }));
+        } else cells.push(cell({ ...pos, ...flags }));
       }
       c++;
     }

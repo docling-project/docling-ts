@@ -52,8 +52,8 @@ import {
 } from '../src/types';
 
 describe('Constants', () => {
-  it('exports CURRENT_VERSION as 1.12.0', () => {
-    expect(CURRENT_VERSION).toBe('1.12.0');
+  it('exports CURRENT_VERSION as 1.13.0', () => {
+    expect(CURRENT_VERSION).toBe('1.13.0');
   });
 
   it('exports INLINE_WHITESPACE_CONTRACT_VERSION as the 1.11.0 schema version', () => {
@@ -69,12 +69,21 @@ describe('Constants', () => {
     });
   });
 
-  it('records the 1.12.0 TrackItem schema version last in the history', () => {
-    expect(SCHEMA_VERSION_HISTORY.at(-1)).toEqual({
+  it('records the 1.12.0 TrackItem schema version in the history', () => {
+    expect(SCHEMA_VERSION_HISTORY.find(e => e.schema === '1.12.0')).toEqual({
       schema: '1.12.0',
       library_version: 'v2.108.0',
       note: 'TrackItem with audio and video, tracks list, DocItemLabel.TRACK, TrackSource instants',
     });
+  });
+
+  it('records the 1.13.0 untimed cue schema version last in the history', () => {
+    expect(SCHEMA_VERSION_HISTORY.at(-1)).toEqual({
+      schema: '1.13.0',
+      library_version: 'v2.110.0',
+      note: 'TrackSource without start and end time: untimed cues',
+    });
+    expect(SCHEMA_VERSION_HISTORY.at(-1)?.schema).toBe(CURRENT_VERSION);
   });
 
   it('exports FIRST_SUPPORTED_MINOR as 5', () => {
@@ -563,6 +572,18 @@ describe('New Models and Interfaces', () => {
       end_time: 3,
     };
     expect(instant.end_time).toBe(instant.start_time);
+  });
+
+  it('creates an untimed TrackSource, without times or with null times', () => {
+    const omitted: TrackSource = { kind: 'track', voice: 'user' };
+    const nulls: TrackSource = {
+      kind: 'track',
+      start_time: null,
+      end_time: null,
+    };
+    expect(omitted.start_time).toBeUndefined();
+    expect(nulls.start_time).toBeNull();
+    expect(nulls.end_time).toBeNull();
   });
 
   it('creates a TrackItem carrying audio and video MediaRefs', () => {

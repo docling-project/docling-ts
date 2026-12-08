@@ -29,8 +29,9 @@ export interface DeserializeDocLangOptions {
   repairUnescapedText?: boolean;
   /**
    * Receives warnings, e.g. for the unsupported `<chapter>` and `<audio>`
-   * parts of a `<track>`, which are skipped, or for a cue block with an
-   * invalid timestamp. Default: `console.warn`.
+   * parts of a `<track>`, and for its `<frame>` in a cue block without a start
+   * time, which are skipped, or for a cue block with an invalid timestamp.
+   * Default: `console.warn`.
    */
   onWarning?: (message: string) => void;
   /**

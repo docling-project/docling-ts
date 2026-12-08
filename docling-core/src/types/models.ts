@@ -506,10 +506,17 @@ export interface BaseSource {
 }
 export interface TrackSource extends BaseSource {
   kind: 'track';
-  /** Start time offset of the track cue in seconds. */
-  start_time: number;
-  /** End time offset in seconds, equal to the start time for an instant. */
-  end_time: number;
+  /**
+   * Start time offset of the track cue in seconds. Absent or `null` for a cue
+   * without timing (Python's `export_to_dict()` omits it). A cue has both
+   * times or neither.
+   */
+  start_time?: number | null;
+  /**
+   * End time offset in seconds, equal to the start time for an instant. Absent
+   * or `null` for a cue without timing.
+   */
+  end_time?: number | null;
   identifier?: string | null;
   voice?: string | null;
 }
@@ -867,10 +874,13 @@ export interface FieldValueItem extends TextItem {
 // ---------------------------------------------------------------------------
 
 /**
- * A time-aligned media transcript, e.g. the speech of an audio or video
- * recording. Its children are the cues: items whose `source` is a
- * `TrackSource`. The `image` is the cover of the track. The `audio` or `video`
- * is the recording the times refer to; a video covers its own sound.
+ * A sequence of cues, e.g. a media transcript or a conversation. Its children
+ * are the cues: items whose `source` is a `TrackSource` with a start and an
+ * end time, or neither for a cue without timing. A cue is the text of a turn,
+ * the picture of a frame, or any other content of a turn (e.g. a formula or
+ * code); the members of a group each carry the source. The `image` is the cover
+ * of the track. The `audio` or `video` is the recording the times refer to; a
+ * video covers its own sound.
  */
 export interface TrackItem extends FloatingItem {
   label?: 'track';
@@ -906,7 +916,7 @@ export interface PageItem {
 // Constants & Version history
 // ---------------------------------------------------------------------------
 
-export const CURRENT_VERSION = '1.12.0';
+export const CURRENT_VERSION = '1.13.0';
 export const FIRST_SUPPORTED_MINOR = 5;
 
 /**
@@ -955,6 +965,11 @@ export const SCHEMA_VERSION_HISTORY: ReadonlyArray<{
     schema: '1.12.0',
     library_version: 'v2.108.0',
     note: 'TrackItem with audio and video, tracks list, DocItemLabel.TRACK, TrackSource instants',
+  },
+  {
+    schema: '1.13.0',
+    library_version: 'v2.110.0',
+    note: 'TrackSource without start and end time: untimed cues',
   },
 ];
 
