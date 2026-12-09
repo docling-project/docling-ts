@@ -37,6 +37,7 @@ export type InputFormat =
   | 'xml_doclang'
   | 'dclx'
   | 'mets_gbs'
+  | 'mediawiki'
   | 'json_docling'
   | 'audio'
   | 'video'

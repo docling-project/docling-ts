@@ -71,6 +71,11 @@ const EXTENSION_FORMATS: Readonly<Record<string, InputFormat>> = {
   nxml: 'xml_jats',
   xbrl: 'xml_xbrl',
   'tar.gz': 'mets_gbs',
+  wiki: 'mediawiki',
+  wikitext: 'mediawiki',
+  'xml.gz': 'mediawiki',
+  'wiki.gz': 'mediawiki',
+  'wikitext.gz': 'mediawiki',
   jpg: 'image',
   jpeg: 'image',
   png: 'image',
@@ -649,7 +654,9 @@ function describeHttpSource(value: string): ConversionInput {
 function guessInputFormat(filename: string): InputFormat {
   const normalized = filename.toLowerCase();
   const extension =
-    ['dclg.xml', 'tar.gz'].find(suffix => normalized.endsWith(`.${suffix}`)) ??
+    ['dclg.xml', 'tar.gz', 'xml.gz', 'wiki.gz', 'wikitext.gz'].find(suffix =>
+      normalized.endsWith(`.${suffix}`)
+    ) ??
     normalized.split('.').at(-1) ??
     '';
   return EXTENSION_FORMATS[extension] ?? 'pdf';
@@ -720,6 +727,7 @@ const INPUT_FORMATS = new Set<InputFormat>([
   'xml_doclang',
   'dclx',
   'mets_gbs',
+  'mediawiki',
   'json_docling',
   'audio',
   'video',
