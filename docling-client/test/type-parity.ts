@@ -189,6 +189,7 @@ export function compileTimeParity(client: DoclingClient): unknown[] {
       'ebcdic',
       'afp',
       'calendar',
+      'mediawiki',
     ],
     to_formats: ['latex'],
   };

@@ -2101,6 +2101,51 @@ describe('v2.131.0 new fields', () => {
   });
 });
 
+describe('v2.157.0 mediawiki input format', () => {
+  it('accepts the mediawiki input format in request options', async () => {
+    const transport = new ScriptedTransport(task('mediawiki-test', 'pending'));
+    const client = clientWith(transport);
+
+    await client.submitUrl(
+      'https://files.example.test/article.wiki',
+      { from_formats: ['mediawiki'] },
+      { target: { kind: 'inbody' } }
+    );
+
+    const body = transport.requests[0]?.body as {
+      options: Record<string, unknown>;
+    };
+    expect(body.options.from_formats).toEqual(['mediawiki']);
+  });
+
+  it.each(['wiki', 'wikitext', 'xml.gz', 'wiki.gz', 'wikitext.gz'])(
+    'guesses the mediawiki input format for .%s files',
+    async extension => {
+      const normalized = await normalizeSourceInput({
+        kind: 'file',
+        base64_string: 'PT0gSGVsbG8gPT0=',
+        filename: `Article.${extension.toUpperCase()}`,
+      });
+      expect(normalized.descriptor.format).toBe('mediawiki');
+    }
+  );
+
+  it('keeps the .tar.gz METS mapping and the PDF fallback for plain .gz files', async () => {
+    const mets = await normalizeSourceInput({
+      kind: 'file',
+      base64_string: 'AA==',
+      filename: 'book.tar.gz',
+    });
+    const plain = await normalizeSourceInput({
+      kind: 'file',
+      base64_string: 'AA==',
+      filename: 'archive.gz',
+    });
+    expect(mets.descriptor.format).toBe('mets_gbs');
+    expect(plain.descriptor.format).toBe('pdf');
+  });
+});
+
 describe('v2.148.0 calendar input format and VLM response formats', () => {
   it('accepts the calendar input format in request options', async () => {
     const transport = new ScriptedTransport(task('calendar-test', 'pending'));

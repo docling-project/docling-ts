@@ -1,7 +1,7 @@
 # Python client parity
 
-This document compares `@docling/docling-client` with Docling Python 2.156.0
-at commit `24b03bb`, specifically:
+This document compares `@docling/docling-client` with Docling Python 2.157.0
+at commit `260458b`, specifically:
 
 - `DoclingServiceClient`
 - `AsyncDoclingServiceClient`
@@ -160,6 +160,52 @@ High-level limits match Python:
 
 TypeScript restricts limit values to safe integers, which is stricter than
 Python's unbounded integer type.
+
+## Service client changes (v2.157.0)
+
+Python v2.157.0 at commit `260458b` adds one service-facing change since
+v2.156.0: the `InputFormat.MEDIAWIKI` (`"mediawiki"`) input format for the new
+MediaWiki backend. The `DoclingServiceClient`, `AsyncDoclingServiceClient`,
+watcher, scheduler, job, and exception modules and the remaining
+`docling.datamodel.service` models (`options.py`, `requests.py`, `responses.py`,
+`sources.py`, `targets.py`, `callbacks.py`, `chunking.py`, `tasks.py`) were
+re-checked against the TypeScript contracts and are unchanged. The other
+`InputFormat`, `OutputFormat`, `PdfBackend`, `ProcessingPipeline`,
+`ResponseFormat`, `VlmModelType`, `InferenceFramework`, and
+`TransformersModelType` values and the `ConvertDocumentsOptions` fields match
+the existing TypeScript unions.
+
+- `InputFormat.MEDIAWIKI` is a new enum member, so
+  `ConvertDocumentsOptions.from_formats` (which defaults to every `InputFormat`)
+  can now contain `"mediawiki"`. The TypeScript `InputFormat` union and the
+  `from_formats` validator accept it.
+- Python maps the extensions `wiki`, `wikitext`, `xml.gz`, `wiki.gz`, and
+  `wikitext.gz` to it in `FormatToExtensions`; the service client builds its
+  extension table from that mapping, and `_guess_input_format()` now checks the
+  compound suffixes `tar.gz`, `xml.gz`, `wiki.gz`, and `wikitext.gz` before
+  falling back to the last extension. The TypeScript source normalizer adds the
+  same five extensions to `EXTENSION_FORMATS` and checks the same compound
+  suffixes (plus the existing `dclg.xml`) in `guessInputFormat()`. Other
+  `.gz` files still fall back to `pdf`, as in Python.
+- The MIME types for the format (`text/plain`, `application/xml`) are
+  server-side detection data. The client sends no MIME type for it, and
+  `guessMimeType()` is unchanged.
+
+| Python (v2.157.0)                               | TypeScript                         | Wire key       | Notes                                                                 |
+| ----------------------------------------------- | ---------------------------------- | -------------- | --------------------------------------------------------------------- |
+| `InputFormat.MEDIAWIKI`                         | `InputFormat` member `'mediawiki'` | `from_formats` | Accepted by option validation; also the normalized source format.     |
+| `FormatToExtensions[MEDIAWIKI]`                 | `EXTENSION_FORMATS` entries        | n/a            | `wiki`, `wikitext`, `xml.gz`, `wiki.gz`, `wikitext.gz`.               |
+| `_BaseDoclingServiceClient._guess_input_format` | `guessInputFormat()`               | n/a            | Compound suffixes `tar.gz`, `xml.gz`, `wiki.gz`, `wikitext.gz` first. |
+
+References:
+
+```
+https://github.com/docling-project/docling/blob/v2.157.0/docling/datamodel/base_models.py#L124
+https://github.com/docling-project/docling/blob/v2.157.0/docling/datamodel/base_models.py#L180
+https://github.com/docling-project/docling/blob/v2.157.0/docling/datamodel/base_models.py#L257
+https://github.com/docling-project/docling/blob/v2.157.0/docling/service_client/client.py#L601
+https://github.com/docling-project/docling/blob/v2.157.0/docling/service_client/client.py#L912
+```
 
 ## Service client changes (v2.156.0)
 
