@@ -2516,3 +2516,60 @@ describe('v2.156.0 default VLM preset', () => {
     expect(body.options.vlm_pipeline_preset).toBe('default');
   });
 });
+
+describe('v2.158.0 asr_preset option', () => {
+  it.each([
+    'default',
+    'whisper_tiny',
+    'whisper_turbo',
+    'granite_speech_5_0_2b',
+    'granite_speech_5_0_470m_turboctc',
+  ])('accepts asr_preset %s and sends it in the request body', async preset => {
+    const transport = new ScriptedTransport(task('asr-preset', 'pending'));
+    const client = clientWith(transport);
+
+    await client.submitUrl(
+      'https://files.example.test/recording.mp3',
+      { pipeline: 'asr', asr_preset: preset },
+      { target: { kind: 'inbody' } }
+    );
+
+    const body = transport.requests[0]?.body as {
+      options: Record<string, unknown>;
+    };
+    expect(body.options.pipeline).toBe('asr');
+    expect(body.options.asr_preset).toBe(preset);
+  });
+
+  it('rejects non-string asr_preset', async () => {
+    const transport = new ScriptedTransport(task('asr-invalid', 'pending'));
+    const client = clientWith(transport);
+
+    await expect(
+      client.submitUrl(
+        'https://files.example.test/recording.mp3',
+        // @ts-expect-error asr_preset must be a string or null
+        { pipeline: 'asr', asr_preset: 123 },
+        { target: { kind: 'inbody' } }
+      )
+    ).rejects.toThrow(DoclingProtocolError);
+    expect(transport.requests).toHaveLength(0);
+  });
+
+  it('does not inject asr_preset when not configured', async () => {
+    const transport = new ScriptedTransport(task('asr-omitted', 'pending'));
+    const client = clientWith(transport);
+
+    await client.submitUrl(
+      'https://files.example.test/recording.mp3',
+      { pipeline: 'asr' },
+      { target: { kind: 'inbody' } }
+    );
+
+    const body = transport.requests[0]?.body as {
+      options: Record<string, unknown>;
+    };
+    expect(body.options.pipeline).toBe('asr');
+    expect(body.options).not.toHaveProperty('asr_preset');
+  });
+});

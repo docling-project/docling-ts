@@ -344,6 +344,12 @@ export interface ConvertDocumentsOptions {
   layout_custom_config?: Record<string, unknown> | string | null;
   picture_classification_preset?: string | null;
   picture_classification_custom_config?: Record<string, unknown> | string | null;
+  /**
+   * Preset ID for automatic speech recognition (ASR) of audio and video inputs
+   * (e.g. "default", "whisper_tiny", "whisper_turbo", "granite_speech_5_0_2b",
+   * "granite_speech_5_0_470m_turboctc").
+   */
+  asr_preset?: string | null;
   /** Use compact table format without column padding in markdown output. */
   md_compact_tables?: boolean;
   abort_on_error?: boolean;

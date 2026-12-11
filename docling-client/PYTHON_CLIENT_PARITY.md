@@ -1,7 +1,7 @@
 # Python client parity
 
-This document compares `@docling/docling-client` with Docling Python 2.157.0
-at commit `260458b`, specifically:
+This document compares `@docling/docling-client` with Docling Python 2.158.0
+at commit `b7d528c`, specifically:
 
 - `DoclingServiceClient`
 - `AsyncDoclingServiceClient`
@@ -133,7 +133,7 @@ The explicit TypeScript option surface covers every field in Python
   `vlm_pipeline_model`, `vlm_pipeline_model_local`, and
   `vlm_pipeline_model_api`
 - VLM, picture-description, code/formula, chart-extraction, table-structure,
-  layout, and picture-classification preset/custom-config pairs
+  layout, and picture-classification preset/custom-config pairs, plus `asr_preset`
 - `chunking_options` (inline `HybridChunkingOptions | HierarchicalChunkingOptions`)
   and `chunking_preset` for inline chunking within a convert job
 - `document_timeout`, `abort_on_error`, Markdown page-break placeholder,
@@ -160,6 +160,40 @@ High-level limits match Python:
 
 TypeScript restricts limit values to safe integers, which is stricter than
 Python's unbounded integer type.
+
+## Service client changes (v2.158.0)
+
+Python v2.158.0 at commit `b7d528c` adds one service-facing option to
+`ConvertDocumentsOptions`: `asr_preset` for automatic speech recognition (ASR)
+of audio and video inputs. The `DoclingServiceClient`,
+`AsyncDoclingServiceClient`, watcher, scheduler, job, and exception modules and
+the remaining `docling.datamodel.service` models (`requests.py`, `responses.py`,
+`sources.py`, `targets.py`, `callbacks.py`, `chunking.py`, `tasks.py`) were
+re-checked against the TypeScript contracts and are unchanged. The other
+`InputFormat`, `OutputFormat`, `PdfBackend`, `ProcessingPipeline`,
+`ResponseFormat`, `VlmModelType`, `InferenceFramework`, and
+`TransformersModelType` values and all other `ConvertDocumentsOptions` fields match
+the existing TypeScript unions.
+
+- `ConvertDocumentsOptions.asr_preset` is an optional string (default `None`/`null`
+  on the wire) for selecting an ASR model preset (e.g. `"default"`, `"whisper_tiny"`,
+  `"whisper_turbo"`, `"granite_speech_5_0_2b"`, `"granite_speech_5_0_470m_turboctc"`).
+  The TypeScript `ConvertDocumentsOptions` interface includes `asr_preset?: string | null;`
+  and the request-option validator checks it via `STRING_OPTIONS`.
+
+| Python (v2.158.0)                    | TypeScript                           | Wire key     | Notes                                                       |
+| ------------------------------------ | ------------------------------------ | ------------ | ----------------------------------------------------------- |
+| `ConvertDocumentsOptions.asr_preset` | `ConvertDocumentsOptions.asr_preset` | `asr_preset` | Optional string; preset ID for speech recognition pipeline. |
+
+References:
+
+```
+https://github.com/docling-project/docling/blob/v2.158.0/docling/datamodel/service/options.py#L952
+https://github.com/docling-project/docling/blob/v2.158.0/docling/datamodel/asr_preset_registry.py#L26
+https://github.com/docling-project/docling/blob/v2.158.0/docling/datamodel/asr_presets.py#L85
+https://github.com/docling-project/docling/blob/v2.158.0/docling/service_client/client.py#L920
+https://github.com/docling-project/docling/blob/v2.158.0/docling/service_client/_async_client.py#L109
+```
 
 ## Service client changes (v2.157.0)
 
