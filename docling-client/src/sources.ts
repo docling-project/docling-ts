@@ -885,6 +885,7 @@ const STRING_OPTIONS = [
   'table_structure_preset',
   'layout_preset',
   'picture_classification_preset',
+  'asr_preset',
   'chunking_preset',
 ] as const;
 const RECORD_OPTIONS = [

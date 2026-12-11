@@ -350,6 +350,17 @@ export function compileTimeParity(client: DoclingClient): unknown[] {
   };
   const v2156VlmOmittedPresetOptions: ConvertDocumentsOptions = { pipeline: 'vlm' };
 
+  // v2.158.0 parity: asr_preset option for speech recognition of audio/video inputs.
+  // https://github.com/docling-project/docling/blob/v2.158.0/docling/datamodel/service/options.py#L952
+  const v2158AsrPresetOptions: ConvertDocumentsOptions = {
+    pipeline: 'asr',
+    asr_preset: 'whisper_tiny',
+  };
+  const v2158AsrDefaultPresetOptions: ConvertDocumentsOptions = {
+    pipeline: 'asr',
+    asr_preset: 'default',
+  };
+
   // v2.150.0 parity: verify all ConvertDocumentsOptions fields from
   // https://github.com/docling-project/docling/blob/v2.150.0/docling/datamodel/service/options.py#L302
   const fullOptionsV2150: ConvertDocumentsOptions = {
@@ -420,6 +431,8 @@ export function compileTimeParity(client: DoclingClient): unknown[] {
     // VLM pipeline (new preset/custom)
     vlm_pipeline_preset: 'granite_docling',
     vlm_pipeline_custom_config: { model_spec: { name: 'GraniteDocling' } },
+    // ASR
+    asr_preset: 'whisper_tiny',
     // Chunking
     chunking_preset: 'granite_embedding_278m',
     // Limits / behaviour
@@ -507,6 +520,8 @@ export function compileTimeParity(client: DoclingClient): unknown[] {
     v2155VlmPresetOptionsSmall,
     v2156VlmDefaultPresetOptions,
     v2156VlmOmittedPresetOptions,
+    v2158AsrPresetOptions,
+    v2158AsrDefaultPresetOptions,
     acceptVersionHeader,
   ];
 }
