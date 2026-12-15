@@ -1,6 +1,8 @@
 import {
   ACCEPT_DOCLING_DOCUMENT_VERSION_HEADER,
+  ACCEPT_DOCLING_EXTRACTION_VERSION_HEADER,
   type ArtifactType,
+  type AutoExtractResult,
   type AutoSubmitResult,
   type BaseProgress,
   ChunkerKind,
@@ -18,8 +20,18 @@ import {
   type DoclingJob,
   type DoclingTaskResult,
   type DocumentCompletedItem,
+  type DocumentExtractionResult,
+  EXTRACTION_RESULT_VERSION,
   type ExportDocumentResponse,
   type ExportResult,
+  type ExtractDocumentResponse,
+  type ExtractDocumentsOptions,
+  type ExtractionSpec,
+  type ExtractionTaskResult,
+  type ExtractJobResult,
+  type ExtractResultForTarget,
+  type ExtractSourcesRequest,
+  type ExtractTargetRequest,
   type FailureCategory,
   type FailurePhase,
   type HeadingHierarchyOptions,
@@ -28,6 +40,7 @@ import {
   type InferenceFramework,
   type InputFormat,
   type MessageKind,
+  type ModelUsageItem,
   type OutputFormat,
   type PictureClassificationLabel,
   type PresignedArtifactResult,
@@ -45,7 +58,9 @@ import {
   type ReadinessResponse,
   type RemoteTargetResult,
   type ResponseFormat,
+  type ResultType,
   StatusWatcherKind,
+  type TaskType,
   type TableFormerMode,
   TargetName as TargetNameConst,
   type UsageLimitExceededResponse,
@@ -220,6 +235,16 @@ export function compileTimeParity(client: DoclingClient): unknown[] {
     document_type: 'iwork_numbers',
     num_pages: 1,
     num_tables: 2,
+    model_usage: [
+      {
+        step: 'extraction',
+        model: 'granite_vision_4_1',
+        num_predictions: 3,
+        num_failed_predictions: 1,
+        input_tokens: 120,
+        output_tokens: null,
+      },
+    ],
   };
   const docCompletedProgress: ProgressDocumentCompleted = {
     kind: 'document_completed',
@@ -442,6 +467,100 @@ export function compileTimeParity(client: DoclingClient): unknown[] {
     ocr_engine: 'auto',
   };
 
+  // v2.159.0: extraction API.
+  const extractionSpec: ExtractionSpec = {
+    json_schema: { type: 'object', properties: { total: { type: 'number' } } },
+    instructions: 'Return the invoice total',
+  };
+  const extractOptionsV2159: ExtractDocumentsOptions = {
+    extraction_output_mode: 'schema_constrained',
+    extraction_preset: 'nuextract_2b',
+    extraction_input_channels: 'image_and_text',
+    extraction_raw_text: 'always',
+    page_range: [1, 3],
+  };
+  const invalidOutputMode: ExtractDocumentsOptions = {
+    // @ts-expect-error The output mode is an exact enum.
+    extraction_output_mode: 'strict',
+  };
+  const extractRequest: ExtractSourcesRequest = {
+    extraction_spec: extractionSpec,
+    sources: [{ kind: 'http', url: 'https://example.test/invoice.pdf', headers: {} }],
+    options: extractOptionsV2159,
+    target: { kind: 'presigned_url' },
+  };
+  // @ts-expect-error Put targets are not accepted for extraction.
+  const putExtractTarget: ExtractTargetRequest = { kind: 'put', url: 'https://x.test' };
+  const extractionResult: ExtractionTaskResult = {
+    kind: 'ExtractionResult',
+    documents: [
+      {
+        version: EXTRACTION_RESULT_VERSION,
+        source_index: 0,
+        source_uri: 'https://example.test/invoice.pdf',
+        filename: 'invoice.pdf',
+        status: 'success',
+        errors: [],
+        items: [
+          {
+            scope: { kind: 'page', page_no: 1 },
+            extracted_data: { total: 12 },
+            errors: [],
+            validation_status: 'passed',
+            inference_metadata: { generation_time: 0.5, stop_reason: 'unspecified' },
+          },
+        ],
+      },
+    ],
+  };
+  const extractResponse: ExtractDocumentResponse = {
+    version: EXTRACTION_RESULT_VERSION,
+    documents: extractionResult.documents,
+    processing_time: 1,
+    num_converted: 1,
+    num_succeeded: 1,
+    num_partially_succeeded: 0,
+    num_failed: 0,
+  };
+  const highLevelExtraction: DocumentExtractionResult = {
+    input: { filename: 'invoice.pdf', source: 'invoice.pdf' },
+    status: 'success',
+    errors: [],
+    items: extractionResult.documents[0]?.items ?? [],
+  };
+  const extractTaskType: TaskType = 'extract';
+  const extractionArtifactType: ArtifactType = 'extraction';
+  const extractionTaskResultInUnion: ResultType = extractionResult;
+  const modelUsage: ModelUsageItem = { step: 'extraction', num_predictions: 1 };
+  const extractAuto = client.submitExtract(
+    'https://example.test/invoice.pdf',
+    extractionSpec
+  );
+  const extractAutoCheck: Promise<DoclingJob<AutoExtractResult>> = extractAuto;
+  const extractInBody = client.submitExtract(
+    'https://example.test/invoice.pdf',
+    extractionSpec,
+    {
+      target: { kind: 'inbody' },
+    }
+  );
+  const extractInBodyCheck: Promise<
+    DoclingJob<ExtractResultForTarget<{ kind: 'inbody' }>>
+  > = extractInBody;
+  const extractJobResult: ExtractJobResult = extractResponse;
+  const extractOne: Promise<DocumentExtractionResult> = client.extract(
+    'https://example.test/invoice.pdf',
+    extractionSpec,
+    { pageRange: [1, 2], maxFileSize: 1024, raisesOnError: false }
+  );
+  const extractMany: AsyncGenerator<DocumentExtractionResult> = client.extractAll(
+    ['https://example.test/invoice.pdf'],
+    extractionSpec,
+    { maxConcurrency: 2 }
+  );
+  const extractionVersionHeader: 'Accept-Docling-Extraction-Version' =
+    ACCEPT_DOCLING_EXTRACTION_VERSION_HEADER;
+
   // @ts-expect-error Python's wire contract does not accept arbitrary categories.
   const invalidCategory: FailureCategory = 'made_up';
   // @ts-expect-error Python's wire contract does not accept arbitrary grades.
@@ -523,5 +642,23 @@ export function compileTimeParity(client: DoclingClient): unknown[] {
     v2158AsrPresetOptions,
     v2158AsrDefaultPresetOptions,
     acceptVersionHeader,
+    extractionSpec,
+    extractOptionsV2159,
+    invalidOutputMode,
+    extractRequest,
+    putExtractTarget,
+    extractionResult,
+    extractResponse,
+    highLevelExtraction,
+    extractTaskType,
+    extractionArtifactType,
+    extractionTaskResultInUnion,
+    modelUsage,
+    extractAutoCheck,
+    extractInBodyCheck,
+    extractJobResult,
+    extractOne,
+    extractMany,
+    extractionVersionHeader,
   ];
 }

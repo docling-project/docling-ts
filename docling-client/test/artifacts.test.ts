@@ -6,6 +6,7 @@ import {
   documentFromBundle,
   materializePresignedResult,
   selectDocumentArtifact,
+  selectExtractionArtifact,
   type PresignedUrlConvertResponse,
 } from '../src';
 import { utf8 as strToU8, zip as zipSync } from './zip-fixture';
@@ -409,6 +410,32 @@ describe('artifact download security', () => {
     await expect(looping.download('https://example.test/start')).rejects.toThrow(
       'exceeded 1 redirects'
     );
+  });
+});
+
+describe('extraction artifact selection', () => {
+  it('returns the extraction artifact of a presigned item', () => {
+    const extraction = {
+      artifact_type: 'extraction' as const,
+      mime_type: 'application/json',
+      uri: 'https://artifacts.example.test/extraction.json',
+    };
+    const item = presignedResponse([
+      {
+        artifact_type: 'json',
+        mime_type: 'application/json',
+        uri: 'https://artifacts.example.test/manual.json',
+      },
+      extraction,
+    ]).documents[0]!;
+
+    expect(selectExtractionArtifact(item)).toEqual(extraction);
+  });
+
+  it('returns undefined when the item has no extraction artifact', () => {
+    const item = presignedResponse([]).documents[0]!;
+
+    expect(selectExtractionArtifact(item)).toBeUndefined();
   });
 });
 

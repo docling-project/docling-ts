@@ -1,7 +1,7 @@
 # Python client parity
 
-This document compares `@docling/docling-client` with Docling Python 2.158.0
-at commit `b7d528c`, specifically:
+This document compares `@docling/docling-client` with Docling Python 2.159.0
+at commit `03cdaad`, specifically:
 
 - `DoclingServiceClient`
 - `AsyncDoclingServiceClient`
@@ -15,25 +15,26 @@ additional TypeScript capabilities are documented after the parity tables.
 
 ## Client configuration
 
-| Python constructor capability | TypeScript                                             | Parity notes                                                                                                  |
-| ----------------------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
-| Service URL                   | `baseUrl`                                              | Both normalize trailing slashes and reject `/v1`, query, and fragment components.                             |
-| API key                       | `apiKey`                                               | HTTP uses `X-Api-Key`; WebSocket uses the query parameter and also the header in Node.                        |
-| Document-version header       | `acceptDocumentVersion`                                | Python always sends `Accept-Docling-Document-Version`; TypeScript sends it on HTTP requests when configured.  |
-| Default conversion options    | `options`                                              | Deep-copied at construction; per-call merge is shallow.                                                       |
-| Status watcher                | `statusWatcher`                                        | `websocket` default or `polling`.                                                                             |
-| WebSocket polling fallback    | `webSocketFallbackToPoll`                              | Enabled by default.                                                                                           |
-| Poll server wait              | `pollServerWaitSeconds`                                | Five seconds by default.                                                                                      |
-| Poll client interval          | `pollClientIntervalMs`                                 | Defaults to the server-wait duration.                                                                         |
-| Job timeout                   | `jobTimeoutMs`                                         | Five minutes by default.                                                                                      |
-| Conversion concurrency        | `maxConcurrency`                                       | Eight by default; valid range 1–512.                                                                          |
-| HTTP retries                  | `httpRetries`                                          | Three by default.                                                                                             |
-| HTTP timeout                  | `httpTimeoutMs`                                        | Fetch has one total per-attempt timeout; Python/httpx exposes distinct connect and read/write/pool timeouts.  |
-| HTTP backoff                  | `httpBackoffBaseMs`                                    | One second by default.                                                                                        |
-| Artifact timeout and size     | `artifactDownloadTimeout` / `maxArtifactDownloadBytes` | Direct or `artifactDownload.timeoutMs`, `maxBytes`. Same 60-second and 512-MiB defaults.                      |
-| Private artifact override     | `allowPrivateArtifactUrls`                             | Direct or `artifactDownload.allowPrivateUrls`. Now supported in both Python and TypeScript.                   |
-| Artifact URL allowlist        | `artifactUrlAllowlist`                                 | Direct or `artifactDownload.artifactUrlAllowlist`. Supported in both Python and TypeScript.                   |
-| Owned resource cleanup        | `close()`                                              | TypeScript close is asynchronous, idempotent, closes an injected transport once, and prevents later requests. |
+| Python constructor capability | TypeScript                                             | Parity notes                                                                                                              |
+| ----------------------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
+| Service URL                   | `baseUrl`                                              | Both normalize trailing slashes and reject `/v1`, query, and fragment components.                                         |
+| API key                       | `apiKey`                                               | HTTP uses `X-Api-Key`; WebSocket uses the query parameter and also the header in Node.                                    |
+| Document-version header       | `acceptDocumentVersion`                                | Python always sends `Accept-Docling-Document-Version`; TypeScript sends it on HTTP requests when configured.              |
+| Extraction-version header     | always sent                                            | Python and TypeScript both always send `Accept-Docling-Extraction-Version: 1.0.0`; a caller `headers` entry overrides it. |
+| Default conversion options    | `options`                                              | Deep-copied at construction; per-call merge is shallow.                                                                   |
+| Status watcher                | `statusWatcher`                                        | `websocket` default or `polling`.                                                                                         |
+| WebSocket polling fallback    | `webSocketFallbackToPoll`                              | Enabled by default.                                                                                                       |
+| Poll server wait              | `pollServerWaitSeconds`                                | Five seconds by default.                                                                                                  |
+| Poll client interval          | `pollClientIntervalMs`                                 | Defaults to the server-wait duration.                                                                                     |
+| Job timeout                   | `jobTimeoutMs`                                         | Five minutes by default.                                                                                                  |
+| Conversion concurrency        | `maxConcurrency`                                       | Eight by default; valid range 1–512.                                                                                      |
+| HTTP retries                  | `httpRetries`                                          | Three by default.                                                                                                         |
+| HTTP timeout                  | `httpTimeoutMs`                                        | Fetch has one total per-attempt timeout; Python/httpx exposes distinct connect and read/write/pool timeouts.              |
+| HTTP backoff                  | `httpBackoffBaseMs`                                    | One second by default.                                                                                                    |
+| Artifact timeout and size     | `artifactDownloadTimeout` / `maxArtifactDownloadBytes` | Direct or `artifactDownload.timeoutMs`, `maxBytes`. Same 60-second and 512-MiB defaults.                                  |
+| Private artifact override     | `allowPrivateArtifactUrls`                             | Direct or `artifactDownload.allowPrivateUrls`. Now supported in both Python and TypeScript.                               |
+| Artifact URL allowlist        | `artifactUrlAllowlist`                                 | Direct or `artifactDownload.artifactUrlAllowlist`. Supported in both Python and TypeScript.                               |
+| Owned resource cleanup        | `close()`                                              | TypeScript close is asynchronous, idempotent, closes an injected transport once, and prevents later requests.             |
 
 `fetch`, `transport`, `webSocketFactory`, `artifactDownloader`, and artifact
 DNS/fetch injection are TypeScript extensions.
@@ -55,6 +56,9 @@ DNS/fetch injection are TypeScript extensions.
 | Output-format override   | `output_formats=`               | `outputFormats`                        | Overrides merged `to_formats` for submit/batch convenience calls.                                                     |
 | Submit chunk job         | `submit_chunk()`                | `submitChunk*()`                       | Hybrid or hierarchical job.                                                                                           |
 | Convert and chunk        | sync `chunk()`                  | async `chunk()`                        | Combined service conversion and chunking.                                                                             |
+| Extract one              | sync `extract()`                | async `extract()`                      | High-level `DocumentExtractionResult`; presigned-first with result-file download, narrow in-body fallback.            |
+| Extract many             | sync `extract_all()`            | async iterable `extractAll()`          | One job per source, bounded, completion order; connector sources yield every document; failures become results.       |
+| Submit extraction job    | `submit_extract()`              | `submitExtract()`                      | Typed job; target decides `ExtractDocumentResponse`, `PresignedUrlConvertResponse`, or outcome counts.                |
 | Per-item fan-out         | `submit_and_retrieve_each()`    | `submitAndRetrieveEach()`              | Lazy bounded full-lifecycle scheduling; completion or input order.                                                    |
 | Deprecated fan-out name  | `submit_and_retrieve_many()`    | `submitAndRetrieveMany()`              | Alias retained.                                                                                                       |
 | Attach to task           | internal job construction       | `job()`                                | TypeScript exposes attachment publicly.                                                                               |
@@ -66,7 +70,9 @@ DNS/fetch injection are TypeScript extensions.
 
 The Python asynchronous facade intentionally omits high-level
 `convert()`, `convert_all()`, and `chunk()` methods. TypeScript includes them
-because async is its native execution model.
+because async is its native execution model. The Python async facade does have
+`extract()`, `extract_all()`, and `submit_extract()`; TypeScript maps them to
+the same three methods.
 
 ## Sources
 
@@ -81,6 +87,12 @@ because async is its native execution model.
 | Google Cloud Storage                 | No                        | Yes   | Bucket, prefix, project/ADC, optional service-account object.              |
 | Google Drive                         | No                        | Yes   | Path, token/refresh token, credentials path/object.                        |
 | Generic connector                    | No                        | Yes   | Forward-compatible `kind` plus connector fields.                           |
+
+Extraction (`/v1/extract/source/async`) accepts JSON sources only: HTTP(S), base64
+file, S3, Azure Blob, Google Cloud Storage, Google Drive, and generic connector
+items. `.zip` file names and URL paths are rejected locally with Python's
+message. Local paths and binaries are base64-encoded for extraction. See
+[Service client changes (v2.159.0)](#service-client-changes-v21590).
 
 TypeScript mirrors Python's extension-to-input-format map, including Office
 templates/macros, images, XML variants, `tar.gz`, audio/video, email, EPUB,
@@ -160,6 +172,79 @@ High-level limits match Python:
 
 TypeScript restricts limit values to safe integers, which is stricter than
 Python's unbounded integer type.
+
+## Service client changes (v2.159.0)
+
+Python v2.159.0 at commit `03cdaad` adds the service-facing extraction API
+("Create service models for extraction APIs", #4218): a
+`POST /v1/extract/source/async` route, the `ExtractSourcesRequest` family, the
+`ExtractionDocumentResult` result envelope, and the high-level
+`extract()`, `extract_all()`, and `submit_extract()` client methods. The watcher,
+scheduler, and job modules and the convert/chunk models are unchanged;
+extraction fan-out reuses the existing bounded scheduler.
+
+- `ExtractionSpec` (`json_schema`, `native_template`, `instructions`) is the
+  contract. At least one of `json_schema` and `native_template` is required.
+  `ExtractDocumentsOptions` is operational: `extraction_output_mode`,
+  `extraction_preset`, `extraction_custom_config`, `extraction_input_channels`,
+  `page_range`, and `extraction_raw_text`. `extraction_preset` and
+  `extraction_custom_config` are mutually exclusive, and `schema_constrained`
+  requires `json_schema`. TypeScript validates all of this before any HTTP call.
+- `ExtractSourcesRequest` takes one or more JSON sources, an optional target
+  (in body, presigned URL, S3, Azure Blob, Google Cloud Storage, or Google
+  Drive; no ZIP and no Put), and callbacks. Without a target the client tries
+  `presigned_url` and falls back to `inbody` under the same narrow rule as
+  `convert()`, then combines both rejections if the fallback fails too.
+- `extract()` rejects arrays and connector sources, applies the local
+  `maxFileSize` preflight (a `skipped` result with a `policy` error), requires
+  exactly one result document, and raises `DoclingExtractionError` for a
+  non-success status unless `raisesOnError` is `false`. The presigned result
+  file is downloaded and parsed; an unreadable file gives a `failure` document
+  and the other documents stay available.
+- `extractAll()` runs one job per source with bounded concurrency, yields in
+  completion order, expands a connector source into all of its documents, turns a
+  failing source into a `failure` result, and switches to polling above 64
+  concurrent websocket jobs like `submitAndRetrieveEach()`.
+- `ArtifactRef.artifact_type` gains `"extraction"`, `TaskType` gains
+  `"extract"`, `ResultType` gains `ExtractionTaskResult` (`kind:
+"ExtractionResult"`), and `DocumentCompletedItem.model_usage` carries
+  `ModelUsageItem` entries (`ModelUsageStep` is `"extraction"`).
+- Every HTTP request carries `Accept-Docling-Extraction-Version` with
+  `EXTRACTION_RESULT_VERSION` (`1.0.0`). The server-side downgrade projectors
+  of `extraction_compat.py` have no client surface.
+
+| Python (v2.159.0)                  | TypeScript                                 | Notes                                                                |
+| ---------------------------------- | ------------------------------------------ | -------------------------------------------------------------------- |
+| `ExtractionSpec`                   | `ExtractionSpec`                           | Locally validated; `extra=forbid` mirrored by the validator.         |
+| `ExtractDocumentsOptions`          | `ExtractDocumentsOptions`                  | Enums, preset/custom exclusivity, and page range validated.          |
+| `ChannelSelection`                 | `ChannelSelection`                         | `auto`, `image`, `text`, `image_and_text`.                           |
+| `ExtractSourcesRequest`            | `ExtractSourcesRequest`                    | ZIP rejection and `schema_constrained` check mirrored.               |
+| `ExtractTargetRequest`             | `ExtractTargetRequest`                     | In body, presigned, and storage targets; no ZIP or Put.              |
+| `ExtractionDocumentResult`         | `ExtractionDocumentResult`                 | Defaults: version `1.0.0`; items/errors empty; `source_index >= 0`.  |
+| `ExtractionItem`, scopes           | `ExtractionItem`, `ExtractionScope`        | `page_no >= 1`; `validation_status` default `not_requested`.         |
+| `VlmInferenceMetadata`             | `VlmInferenceMetadata`                     | `generation_time` default `-1`; `stop_reason` default `unspecified`. |
+| `ExtractionTaskResult`             | `ExtractionTaskResult`                     | Member of `ResultType`.                                              |
+| `ExtractDocumentResponse`          | `ExtractDocumentResponse`                  | Counts, version, documents, processing time.                         |
+| `DocumentExtractionResult`         | `DocumentExtractionResult`                 | Plain object: `input`, `status`, `errors`, `items`.                  |
+| `ExtractionError`                  | `DoclingExtractionError`                   | Failure and fan-out errors of `extract()`.                           |
+| `extract()` / `extract_all()`      | `extract()` / `extractAll()`               | See the operations table.                                            |
+| `submit_extract()`                 | `submitExtract()`                          | Target-aware generic result type.                                    |
+| `ModelUsageItem`                   | `ModelUsageItem`                           | Optional `DocumentCompletedItem.model_usage`.                        |
+| `ACCEPT_EXTRACTION_VERSION_HEADER` | `ACCEPT_DOCLING_EXTRACTION_VERSION_HEADER` | Sent on every request.                                               |
+
+References:
+
+```
+https://github.com/docling-project/docling/blob/v2.159.0/docling/datamodel/service/options.py#L1232
+https://github.com/docling-project/docling/blob/v2.159.0/docling/datamodel/service/requests.py#L258
+https://github.com/docling-project/docling/blob/v2.159.0/docling/datamodel/service/responses.py#L226
+https://github.com/docling-project/docling/blob/v2.159.0/docling/datamodel/service/callbacks.py#L63
+https://github.com/docling-project/docling/blob/v2.159.0/docling/datamodel/service/extraction_compat.py#L39
+https://github.com/docling-project/docling/blob/v2.159.0/docling/datamodel/extraction.py#L117
+https://github.com/docling-project/docling/blob/v2.159.0/docling/service_client/client.py#L1834
+https://github.com/docling-project/docling/blob/v2.159.0/docling/service_client/_async_client.py#L471
+https://github.com/docling-project/docling/blob/v2.159.0/docling/service_client/exceptions.py#L106
+```
 
 ## Service client changes (v2.158.0)
 
@@ -805,7 +890,9 @@ Result lookup implements all Python branches:
 
 TypeScript validates the complete service boundary it consumes:
 
-- task id/type/status, position, progress counts, and structured failure;
+- task id/type (`convert`, `chunk`, `extract`)/status, position, progress counts, and structured failure;
+- every in-body extraction document, item, scope, validation status, and
+  inference metadata block, and the downloaded extraction result files;
 - converted document wrapper, status, errors, timings, confidence, and
   processing time;
 - every chunk and per-document chunk result;
@@ -855,6 +942,7 @@ These are deliberately richer than the Python client:
 - batch callbacks and output-format override;
 - full chunk options, multi-source JSON chunking, callbacks, and
   `include_converted_doc`;
+- `AbortSignal` and injectable artifact downloads for extraction result files;
 - stricter all-address artifact DNS validation and bounded bundle inflation;
 - external-target binary submission that preserves coordinates by choosing the
   unified JSON route;

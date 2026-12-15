@@ -5,6 +5,8 @@ import type {
   ConversionSource,
   ConversionSourceInput,
   ConvertDocumentsOptions,
+  ExtractDocumentsOptions,
+  ExtractionSpec,
   FileSource,
   HttpSource,
   InputFormat,
@@ -516,6 +518,90 @@ export function applyPageLimits(
   return clone(options);
 }
 
+/**
+ * Returns a copy of the extraction options with `pageRange` as `page_range`.
+ * Without `pageRange` the options are only copied, so an unset range is never
+ * materialized as the all-pages default.
+ */
+export function applyExtractPageRange(
+  options: ExtractDocumentsOptions | undefined,
+  pageRange?: [number, number]
+): ExtractDocumentsOptions {
+  const copy = clone(options ?? {});
+  if (pageRange === undefined) {
+    return copy;
+  }
+  validatePageRange(pageRange);
+  return { ...copy, page_range: [...pageRange] };
+}
+
+/** Validates the contract of an extraction request (Python `ExtractionSpec`). */
+export function validateExtractionSpec(spec: unknown): void {
+  if (!isRecord(spec)) {
+    throw new DoclingProtocolError('An extraction spec must be an object');
+  }
+  for (const name of ['json_schema', 'native_template'] as const) {
+    if (spec[name] !== undefined && spec[name] !== null && !isRecord(spec[name])) {
+      throw new DoclingProtocolError(`${name} must be an object or null`);
+    }
+  }
+  validateOptionalString(spec.instructions, 'instructions');
+  if (
+    (spec.json_schema === undefined || spec.json_schema === null) &&
+    (spec.native_template === undefined || spec.native_template === null)
+  ) {
+    throw new DoclingProtocolError(
+      'An extraction spec requires json_schema or native_template'
+    );
+  }
+}
+
+/** Validates operational extraction options (Python `ExtractDocumentsOptions`). */
+export function validateExtractOptions(
+  options: ExtractDocumentsOptions,
+  spec?: ExtractionSpec
+): void {
+  validateStringEnum(
+    options.extraction_output_mode,
+    EXTRACTION_OUTPUT_MODES,
+    'extraction_output_mode'
+  );
+  validateStringEnum(
+    options.extraction_raw_text,
+    EXTRACTION_RAW_TEXT_POLICIES,
+    'extraction_raw_text'
+  );
+  validateStringEnum(
+    options.extraction_input_channels,
+    CHANNEL_SELECTIONS,
+    'extraction_input_channels'
+  );
+  validateOptionalString(options.extraction_preset, 'extraction_preset');
+  validateOptionalRecord(options.extraction_custom_config, 'extraction_custom_config');
+  if (options.page_range !== undefined) {
+    validatePageRange(options.page_range);
+  }
+  if (
+    typeof options.extraction_preset === 'string' &&
+    options.extraction_preset !== '' &&
+    options.extraction_custom_config !== undefined &&
+    options.extraction_custom_config !== null
+  ) {
+    throw new DoclingProtocolError(
+      'extraction_preset and extraction_custom_config are mutually exclusive'
+    );
+  }
+  if (
+    options.extraction_output_mode === 'schema_constrained' &&
+    spec !== undefined &&
+    (spec.json_schema === undefined || spec.json_schema === null)
+  ) {
+    throw new DoclingProtocolError(
+      "extraction_output_mode='schema_constrained' requires extraction_spec.json_schema"
+    );
+  }
+}
+
 export function validateMaxFileSize(value: number | undefined): void {
   if (value === undefined) {
     return;
@@ -651,7 +737,7 @@ function describeHttpSource(value: string): ConversionInput {
   };
 }
 
-function guessInputFormat(filename: string): InputFormat {
+export function guessInputFormat(filename: string): InputFormat {
   const normalized = filename.toLowerCase();
   const extension =
     ['dclg.xml', 'tar.gz', 'xml.gz', 'wiki.gz', 'wikitext.gz'].find(suffix =>
@@ -853,6 +939,9 @@ const PICTURE_CLASSIFICATION_LABELS = new Set([
   'stacked_bar_chart',
   'stratigraphic_chart',
 ]);
+const EXTRACTION_OUTPUT_MODES = new Set(['prompt_only', 'schema_constrained']);
+const EXTRACTION_RAW_TEXT_POLICIES = new Set(['on_failure', 'always']);
+const CHANNEL_SELECTIONS = new Set(['auto', 'image', 'text', 'image_and_text']);
 const BOOLEAN_OPTIONS = [
   'do_ocr',
   'force_ocr',

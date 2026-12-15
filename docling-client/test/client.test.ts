@@ -5,9 +5,11 @@ import { describe, expect, it } from 'vitest';
 
 import {
   ACCEPT_DOCLING_DOCUMENT_VERSION_HEADER,
+  ACCEPT_DOCLING_EXTRACTION_VERSION_HEADER,
   ArtifactDownloader,
   DoclingClient,
   DoclingConversionError,
+  DoclingExtractionError,
   DoclingHttpError,
   DoclingProtocolError,
   DoclingResponseSchemaMismatchError,
@@ -16,6 +18,7 @@ import {
   DoclingServiceError,
   DoclingTaskError,
   DoclingTaskNotFoundError,
+  EXTRACTION_RESULT_VERSION,
   applyPageLimits,
   normalizeSourceInput,
   type ConvertSourcesRequest,
@@ -140,6 +143,7 @@ describe('conversion submission and targets', () => {
         url: 'https://docling.example.test/v1/convert/source/async',
         headers: {
           accept: 'application/json',
+          'accept-docling-extraction-version': '1.0.0',
           'content-type': 'application/json',
           authorization: 'Bearer service-token',
           'x-api-key': 'override-key',
@@ -2571,5 +2575,520 @@ describe('v2.158.0 asr_preset option', () => {
     };
     expect(body.options.pipeline).toBe('asr');
     expect(body.options).not.toHaveProperty('asr_preset');
+  });
+});
+
+describe('v2.159.0 extraction API', () => {
+  const spec = {
+    json_schema: { type: 'object', properties: { total: { type: 'number' } } },
+    instructions: 'Be exact',
+  };
+  const invoiceUrl = 'https://files.example.test/invoice.pdf';
+
+  function extractionDocument(
+    overrides: Record<string, unknown> = {}
+  ): Record<string, unknown> {
+    return {
+      version: '1.0.0',
+      source_index: 0,
+      source_uri: invoiceUrl,
+      filename: 'invoice.pdf',
+      status: 'success',
+      errors: [],
+      items: [
+        {
+          scope: { kind: 'page', page_no: 1 },
+          extracted_data: { total: 12 },
+          raw_text: null,
+          errors: [],
+          validation_status: 'passed',
+          inference_metadata: {
+            generation_time: 0.5,
+            input_tokens: 3,
+            output_tokens: 4,
+            stop_reason: 'end_of_sequence',
+          },
+        },
+      ],
+      ...overrides,
+    };
+  }
+
+  function inBodyResponse(
+    documents: unknown[] = [extractionDocument()]
+  ): Record<string, unknown> {
+    return {
+      version: '1.0.0',
+      documents,
+      processing_time: 2,
+      num_converted: documents.length,
+      num_succeeded: documents.length,
+      num_failed: 0,
+    };
+  }
+
+  function presignedItem(
+    filename: string,
+    artifacts: unknown[],
+    status = 'success'
+  ): Record<string, unknown> {
+    return {
+      source_index: 0,
+      source_uri: `https://files.example.test/${filename}`,
+      filename,
+      status,
+      errors: [],
+      timings: {},
+      artifacts,
+    };
+  }
+
+  function extractionArtifact(name: string): Record<string, unknown> {
+    return {
+      artifact_type: 'extraction',
+      mime_type: 'application/json',
+      uri: `https://artifacts.example.test/${name}.json`,
+    };
+  }
+
+  function presignedResponse(documents: unknown[]): Record<string, unknown> {
+    return {
+      num_converted: documents.length,
+      num_succeeded: documents.length,
+      num_failed: 0,
+      processing_time: 3,
+      documents,
+    };
+  }
+
+  const storageRejection = () =>
+    new DoclingHttpError({
+      method: 'POST',
+      url: 'https://docling.example.test/v1/extract/source/async',
+      status: 422,
+      body: { detail: 'Presigned results require artifact storage to be configured.' },
+    });
+
+  function downloaderFor(files: Record<string, unknown>): ArtifactDownloader {
+    return new ArtifactDownloader({
+      resolver: async () => ['8.8.8.8'],
+      fetch: async input => {
+        const name = String(input).split('/').at(-1)?.replace('.json', '') ?? '';
+        const file = files[name];
+        return file === undefined
+          ? new Response('missing', { status: 404 })
+          : new Response(typeof file === 'string' ? file : JSON.stringify(file));
+      },
+    });
+  }
+
+  it('stamps the extraction result version on every request', async () => {
+    const transport = new ScriptedTransport({ status: 'ok' });
+    const client = clientWith(transport, {
+      headers: { 'Accept-Docling-Extraction-Version': '0.9.0' },
+    });
+
+    await client.health();
+
+    expect(ACCEPT_DOCLING_EXTRACTION_VERSION_HEADER).toBe(
+      'Accept-Docling-Extraction-Version'
+    );
+    expect(EXTRACTION_RESULT_VERSION).toBe('1.0.0');
+    expect(transport.requests[0]?.headers['accept-docling-extraction-version']).toBe(
+      '0.9.0'
+    );
+    const defaults = new ScriptedTransport({ status: 'ok' });
+    await clientWith(defaults).health();
+    expect(defaults.requests[0]?.headers['accept-docling-extraction-version']).toBe(
+      '1.0.0'
+    );
+  });
+
+  it('posts a presigned extraction request and materializes the result file', async () => {
+    const transport = new ScriptedTransport(
+      task('extract-1', 'success', 'extract'),
+      presignedResponse([presignedItem('invoice.pdf', [extractionArtifact('invoice')])])
+    );
+    const client = clientWith(transport, {
+      artifactDownloader: downloaderFor({ invoice: extractionDocument() }),
+    });
+
+    const result = await client.extract(invoiceUrl, spec, {
+      options: { extraction_preset: 'default' },
+      pageRange: [1, 2],
+      headers: { 'X-Trace': 't-1' },
+    });
+
+    expect(transport.requests[0]).toMatchObject({
+      method: 'POST',
+      url: 'https://docling.example.test/v1/extract/source/async',
+      headers: { 'x-trace': 't-1' },
+      body: {
+        extraction_spec: spec,
+        sources: [{ kind: 'http', url: invoiceUrl, headers: {} }],
+        options: { extraction_preset: 'default', page_range: [1, 2] },
+        target: { kind: 'presigned_url' },
+        callbacks: [],
+      },
+    });
+    expect(transport.requests[1]?.url).toBe(
+      'https://docling.example.test/v1/result/extract-1'
+    );
+    expect(result.status).toBe('success');
+    expect(result.input.filename).toBe('invoice.pdf');
+    expect(result.items[0]?.scope).toEqual({ kind: 'page', page_no: 1 });
+    expect(result.items[0]?.extracted_data).toEqual({ total: 12 });
+    expect(result.items[0]?.inference_metadata?.stop_reason).toBe('end_of_sequence');
+  });
+
+  it('falls back to the in-body target when presigned storage is missing', async () => {
+    const transport = new ScriptedTransport(
+      storageRejection(),
+      task('extract-2', 'success', 'extract'),
+      inBodyResponse()
+    );
+    const client = clientWith(transport);
+
+    const result = await client.extract(invoiceUrl, spec);
+
+    const targets = transport.requests
+      .filter(request => request.method === 'POST')
+      .map(request => (request.body as { target: unknown }).target);
+    expect(targets).toEqual([{ kind: 'presigned_url' }, { kind: 'inbody' }]);
+    expect(result.items).toHaveLength(1);
+  });
+
+  it('base64-encodes local binaries and sends them as file sources', async () => {
+    const transport = new ScriptedTransport(
+      task('extract-3', 'success', 'extract'),
+      presignedResponse([presignedItem('note.txt', [extractionArtifact('note')])])
+    );
+    const client = clientWith(transport, {
+      artifactDownloader: downloaderFor({
+        note: extractionDocument({ filename: 'note.txt' }),
+      }),
+    });
+
+    await client.extract(
+      { data: new TextEncoder().encode('hi'), filename: 'note.txt' },
+      spec
+    );
+
+    expect((transport.requests[0]?.body as { sources: unknown[] }).sources).toEqual([
+      { kind: 'file', filename: 'note.txt', base64_string: 'aGk=' },
+    ]);
+  });
+
+  it('skips a local file over maxFileSize without submitting', async () => {
+    const transport = new ScriptedTransport();
+    const client = clientWith(transport);
+    const source = { data: new Uint8Array(10), filename: 'big.pdf' };
+
+    const result = await client.extract(source, spec, {
+      maxFileSize: 5,
+      raisesOnError: false,
+    });
+
+    expect(result.status).toBe('skipped');
+    expect(result.errors[0]).toMatchObject({
+      component_type: 'user_input',
+      category: 'policy',
+    });
+    await expect(client.extract(source, spec, { maxFileSize: 5 })).rejects.toThrow(
+      DoclingExtractionError
+    );
+    expect(transport.requests).toHaveLength(0);
+  });
+
+  it('raises DoclingExtractionError with page and document scoped errors', async () => {
+    const failed = extractionDocument({
+      status: 'failure',
+      errors: [
+        {
+          component_type: 'model',
+          module_name: 'vlm',
+          error_message: 'engine down',
+        },
+      ],
+      items: [
+        {
+          scope: { kind: 'page', page_no: 2 },
+          errors: [
+            { component_type: 'model', module_name: 'vlm', error_message: 'bad json' },
+          ],
+        },
+        {
+          scope: { kind: 'document' },
+          errors: [
+            { component_type: 'model', module_name: 'vlm', error_message: 'no data' },
+          ],
+        },
+      ],
+    });
+    const script = () =>
+      new ScriptedTransport(
+        storageRejection(),
+        task('extract-4', 'success', 'extract'),
+        inBodyResponse([failed])
+      );
+
+    await expect(clientWith(script()).extract(invoiceUrl, spec)).rejects.toThrow(
+      'Extraction failed for invoice.pdf with status failure. Errors: engine down; ' +
+        'page 2: bad json; document: no data'
+    );
+    const result = await clientWith(script()).extract(invoiceUrl, spec, {
+      raisesOnError: false,
+    });
+    expect(result.status).toBe('failure');
+    expect(result.items[0]?.validation_status).toBe('not_requested');
+  });
+
+  it('rejects arrays and connector sources in extract() before submitting', async () => {
+    const transport = new ScriptedTransport();
+    const client = clientWith(transport);
+
+    await expect(
+      client.extract([invoiceUrl] as unknown as string, spec)
+    ).rejects.toThrow(DoclingProtocolError);
+    await expect(
+      client.extract(
+        { kind: 's3', endpoint: 's3.example.test', bucket: 'b' } as never,
+        spec
+      )
+    ).rejects.toThrow(DoclingProtocolError);
+    expect(transport.requests).toHaveLength(0);
+  });
+
+  it('fails when extract() receives more than one document', async () => {
+    const transport = new ScriptedTransport(
+      task('extract-5', 'success', 'extract'),
+      presignedResponse([
+        presignedItem('a.pdf', [extractionArtifact('a')]),
+        presignedItem('b.pdf', [extractionArtifact('b')]),
+      ])
+    );
+    const client = clientWith(transport, {
+      artifactDownloader: downloaderFor({
+        a: extractionDocument({ filename: 'a.pdf' }),
+        b: extractionDocument({ filename: 'b.pdf', source_index: 1 }),
+      }),
+    });
+
+    await expect(client.extract(invoiceUrl, spec)).rejects.toThrow(
+      /expected a single document but the source expanded to 2/
+    );
+  });
+
+  it('validates the extraction request before any HTTP call', async () => {
+    const transport = new ScriptedTransport();
+    const client = clientWith(transport);
+
+    await expect(client.extract(invoiceUrl, {})).rejects.toThrow(
+      'requires json_schema or native_template'
+    );
+    await expect(
+      client.extract(
+        invoiceUrl,
+        { native_template: { a: 1 } },
+        {
+          options: { extraction_output_mode: 'schema_constrained' },
+        }
+      )
+    ).rejects.toThrow('requires extraction_spec.json_schema');
+    await expect(
+      client.extract(invoiceUrl, spec, {
+        options: { extraction_preset: 'x', extraction_custom_config: {} },
+      })
+    ).rejects.toThrow('mutually exclusive');
+    await expect(
+      client.extract('https://files.example.test/archive.ZIP', spec)
+    ).rejects.toThrow('ZIP archives are not accepted as extraction sources');
+    await expect(
+      client.extract({ kind: 'file', filename: 'a.zip', base64_string: 'AA==' }, spec)
+    ).rejects.toThrow('ZIP archives are not accepted as extraction sources');
+    await expect(
+      client.submitExtract(invoiceUrl, spec, {
+        // @ts-expect-error put targets are not accepted for extraction
+        target: { kind: 'put', url: 'https://upload.example.test/x' },
+      })
+    ).rejects.toThrow('Unsupported Docling extraction target: put');
+    await expect(client.submitExtract([], spec)).rejects.toThrow('at least one source');
+    expect(transport.requests).toHaveLength(0);
+  });
+
+  it('submitExtract() sends an explicit in-body target without fallback', async () => {
+    const transport = new ScriptedTransport(
+      task('extract-6', 'success', 'extract'),
+      inBodyResponse()
+    );
+    const client = clientWith(transport);
+
+    const job = await client.submitExtract([invoiceUrl], spec, {
+      target: { kind: 'inbody' },
+      callbacks: [{ url: 'https://hooks.example.test/done' }],
+    });
+    const response = await job.result();
+
+    expect(job.status.task_type).toBe('extract');
+    expect(transport.requests[0]?.body).toMatchObject({
+      target: { kind: 'inbody' },
+      callbacks: [{ url: 'https://hooks.example.test/done' }],
+    });
+    expect(response.version).toBe('1.0.0');
+    expect(response.documents[0]?.items[0]?.extracted_data).toEqual({ total: 12 });
+  });
+
+  it('submitExtract() does not fall back when a target is explicit', async () => {
+    const transport = new ScriptedTransport(storageRejection());
+    const client = clientWith(transport);
+
+    await expect(
+      client.submitExtract(invoiceUrl, spec, { target: { kind: 'presigned_url' } })
+    ).rejects.toBeInstanceOf(DoclingHttpError);
+    expect(transport.requests).toHaveLength(1);
+  });
+
+  it('submitExtract() without a target returns the raw presigned response', async () => {
+    const transport = new ScriptedTransport(
+      task('extract-7', 'success', 'extract'),
+      presignedResponse([presignedItem('invoice.pdf', [extractionArtifact('invoice')])])
+    );
+    const client = clientWith(transport);
+
+    const job = await client.submitExtract(invoiceUrl, spec);
+    const response = await job.result();
+
+    expect(response).toMatchObject({
+      documents: [{ artifacts: [{ artifact_type: 'extraction' }] }],
+    });
+    expect(transport.requests).toHaveLength(2);
+  });
+
+  it('submitExtract() returns counts for storage targets', async () => {
+    const transport = new ScriptedTransport(task('extract-8', 'success', 'extract'), {
+      num_converted: 1,
+      num_succeeded: 1,
+      num_failed: 0,
+      processing_time: 1,
+    });
+    const client = clientWith(transport);
+
+    const job = await client.submitExtract(
+      { kind: 's3', endpoint: 's3.example.test', bucket: 'in' },
+      spec,
+      { target: { kind: 's3', endpoint: 's3.example.test', bucket: 'out' } }
+    );
+    const counts = await job.result();
+
+    expect(counts.num_succeeded).toBe(1);
+    expect(counts).not.toHaveProperty('documents');
+  });
+
+  it('rejects malformed in-body extraction results', async () => {
+    const bad = extractionDocument({
+      items: [{ scope: { kind: 'page', page_no: 0 } }],
+    });
+    const transport = new ScriptedTransport(
+      task('extract-9', 'success', 'extract'),
+      inBodyResponse([bad])
+    );
+    const client = clientWith(transport);
+    const job = await client.submitExtract(invoiceUrl, spec, {
+      target: { kind: 'inbody' },
+    });
+
+    await expect(job.result()).rejects.toThrow(DoclingResponseSchemaMismatchError);
+  });
+
+  it('extractAll() fans out connector sources and turns failed sources into results', async () => {
+    const documents = [
+      presignedItem('a.pdf', [extractionArtifact('a')]),
+      presignedItem('missing.pdf', [extractionArtifact('missing')]),
+      presignedItem('broken.pdf', [extractionArtifact('broken')]),
+      presignedItem('nofile.pdf', []),
+      presignedItem('failed.pdf', [], 'failure'),
+    ];
+    const transport = new FunctionTransport(request => {
+      const body = request.body as { sources: { kind: string; url?: string }[] };
+      if (request.method === 'POST') {
+        if (body.sources[0]?.url?.endsWith('bad.pdf') === true) {
+          throw new DoclingHttpError({
+            method: 'POST',
+            url: request.url,
+            status: 500,
+            body: { detail: 'boom' },
+          });
+        }
+        return task(
+          body.sources[0]?.kind === 's3' ? 'job-s3' : 'job-a',
+          'success',
+          'extract'
+        );
+      }
+      return presignedResponse(
+        request.url.endsWith('job-s3')
+          ? documents
+          : [presignedItem('c.pdf', [extractionArtifact('a')])]
+      );
+    });
+    const client = clientWith(transport, {
+      artifactDownloader: downloaderFor({
+        a: extractionDocument({ filename: 'a.pdf' }),
+        broken: '{"scope": 1',
+      }),
+    });
+
+    const results = [];
+    for await (const result of client.extractAll(
+      [
+        { kind: 's3', endpoint: 's3.example.test', bucket: 'in' },
+        'https://files.example.test/bad.pdf',
+      ],
+      spec,
+      { maxConcurrency: 1 }
+    )) {
+      results.push(result);
+    }
+
+    const byName = Object.fromEntries(
+      results.map(result => [result.input.filename, result])
+    );
+    expect(Object.keys(byName).sort()).toEqual([
+      'a.pdf',
+      'bad.pdf',
+      'broken.pdf',
+      'failed.pdf',
+      'missing.pdf',
+      'nofile.pdf',
+    ]);
+    expect(byName['a.pdf']?.status).toBe('success');
+    expect(byName['bad.pdf']?.status).toBe('failure');
+    expect(byName['bad.pdf']?.errors[0]?.error_message).toContain('HTTP 500');
+    expect(byName['missing.pdf']?.status).toBe('failure');
+    expect(byName['broken.pdf']?.errors[0]?.error_message).toContain(
+      'not a valid extraction result'
+    );
+    expect(byName['nofile.pdf']?.errors[0]?.error_message).toBe(
+      "Presigned result item has no 'extraction' artifact."
+    );
+    expect(byName['failed.pdf']?.status).toBe('failure');
+    expect(byName['failed.pdf']?.errors).toEqual([]);
+  });
+
+  it('extractAll() yields skipped results for oversized local files', async () => {
+    const transport = new ScriptedTransport();
+    const client = clientWith(transport);
+
+    const results = [];
+    for await (const result of client.extractAll(
+      [{ data: new Uint8Array(10), filename: 'big.pdf' }],
+      spec,
+      { maxFileSize: 5 }
+    )) {
+      results.push(result);
+    }
+
+    expect(results.map(result => result.status)).toEqual(['skipped']);
+    expect(transport.requests).toHaveLength(0);
   });
 });
