@@ -260,6 +260,16 @@ export function selectDocumentArtifact(item: DocumentArtifactItem): ArtifactRef 
 }
 
 /**
+ * Returns the `extraction` result-file artifact of a presigned document item,
+ * or `undefined` when the server exposes none (for example for a failure).
+ */
+export function selectExtractionArtifact(
+  item: DocumentArtifactItem
+): ArtifactRef | undefined {
+  return item.artifacts.find(artifact => artifact.artifact_type === 'extraction');
+}
+
+/**
  * Reconstruct a document from a resource-bundle ZIP.
  *
  * Inflates with the platform `DecompressionStream` when available (browsers,

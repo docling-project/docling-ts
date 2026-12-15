@@ -2,9 +2,11 @@ import {
   ArtifactDownloader,
   type ArtifactDownloaderOptions,
   materializePresignedResult,
+  selectExtractionArtifact,
 } from './artifacts';
 import {
   DoclingConversionError,
+  DoclingExtractionError,
   DoclingHttpError,
   DoclingProtocolError,
   DoclingResponseSchemaMismatchError,
@@ -18,11 +20,15 @@ import {
 import { boundedOutcomes, validateConcurrency } from './scheduler';
 import {
   appendFormValue,
+  applyExtractPageRange,
   applyPageLimits,
+  guessInputFormat,
   normalizeSourceInput,
   preflightFileSize,
   resolveConvertOptions,
   validateConvertOptions,
+  validateExtractionSpec,
+  validateExtractOptions,
   validateMaxFileSize,
   withJsonOutput,
   type NormalizedSource,
@@ -36,46 +42,62 @@ import {
   type DoclingTransportRequest,
   type FetchLike,
 } from './transport';
-import type {
-  AutoSubmitResult,
-  BatchConvertSourcesRequest,
-  BatchResultForTarget,
-  BatchTarget,
-  BinaryFileSource,
-  CallbackSpec,
-  ChunkDocumentResponse,
-  ChunkerKind,
-  ChunkSourceOptions,
-  ChunkSourcesRequest,
-  ConfidenceScores,
-  ConversionInput,
-  ConversionItem,
-  ConversionResult,
-  ConversionSource,
-  ConversionSourceInput,
-  ConvertDocumentsOptions,
-  ConvertDocumentResponse,
-  ConvertSourcesRequest,
-  DoclingDocument,
-  ErrorItem,
-  FailureCategory,
-  FileSource,
-  HealthCheckResponse,
-  HttpSource,
-  InBodyConversionResponse,
-  InBodyTarget,
-  PresignedUrlConvertDocumentResponse,
-  PresignedUrlConvertResponse,
-  PresignedUrlTarget,
-  ProfilingItem,
-  PublicFailureInfo,
-  RawServiceResult,
-  SubmitAndRetrieveOptions,
-  SubmitResultForTarget,
-  SubmitTarget,
-  TaskFailureResult,
-  TaskStatusResponse,
-  WaitForTaskOptions,
+import {
+  EXTRACTION_RESULT_VERSION,
+  type AutoExtractResult,
+  type AutoSubmitResult,
+  type BatchConvertSourcesRequest,
+  type BatchResultForTarget,
+  type BatchTarget,
+  type BinaryFileSource,
+  type CallbackSpec,
+  type ChunkDocumentResponse,
+  type ChunkerKind,
+  type ChunkSourceOptions,
+  type ChunkSourcesRequest,
+  type ConfidenceScores,
+  type ConversionInput,
+  type ConversionItem,
+  type ConversionResult,
+  type ConversionSource,
+  type ConversionSourceInput,
+  type ConvertDocumentsOptions,
+  type ConvertDocumentResponse,
+  type ConvertSourcesRequest,
+  type DoclingDocument,
+  type DocumentArtifactItem,
+  type DocumentExtractionResult,
+  type ErrorItem,
+  type ExtractDocumentResponse,
+  type ExtractDocumentsOptions,
+  type ExtractionDocumentResult,
+  type ExtractionItem,
+  type ExtractionSpec,
+  type ExtractJobResult,
+  type ExtractResultForTarget,
+  type ExtractSourceInput,
+  type ExtractSourceRequestInput,
+  type ExtractSourceRequestItem,
+  type ExtractSourcesRequest,
+  type ExtractTargetRequest,
+  type FailureCategory,
+  type FileSource,
+  type HealthCheckResponse,
+  type HttpSource,
+  type InBodyConversionResponse,
+  type InBodyTarget,
+  type PresignedUrlConvertDocumentResponse,
+  type PresignedUrlConvertResponse,
+  type PresignedUrlTarget,
+  type ProfilingItem,
+  type PublicFailureInfo,
+  type RawServiceResult,
+  type SubmitAndRetrieveOptions,
+  type SubmitResultForTarget,
+  type SubmitTarget,
+  type TaskFailureResult,
+  type TaskStatusResponse,
+  type WaitForTaskOptions,
 } from './types';
 import { watchTask, type StatusWatcherKind, type WebSocketFactory } from './watchers';
 
@@ -83,6 +105,8 @@ const DEFAULT_JOB_TIMEOUT_MS = 300_000;
 export const DEFAULT_MAX_CONCURRENCY = 8;
 export const MAX_CONCURRENCY_LIMIT = 512;
 export const ACCEPT_DOCLING_DOCUMENT_VERSION_HEADER = 'Accept-Docling-Document-Version';
+export const ACCEPT_DOCLING_EXTRACTION_VERSION_HEADER =
+  'Accept-Docling-Extraction-Version';
 
 export interface DoclingClientOptions {
   baseUrl: string;
@@ -153,6 +177,27 @@ export interface ChunkCallOptions extends WaitForTaskOptions {
   includeConvertedDoc?: boolean;
 }
 
+export interface ExtractOptions extends WaitForTaskOptions {
+  options?: ExtractDocumentsOptions;
+  headers?: Record<string, string>;
+  /** Overrides `options.page_range`. */
+  pageRange?: [number, number];
+  maxFileSize?: number;
+  raisesOnError?: boolean;
+}
+
+export interface ExtractAllOptions extends Omit<ExtractOptions, 'raisesOnError'> {
+  maxConcurrency?: number;
+}
+
+export interface SubmitExtractOptions<
+  TTarget extends ExtractTargetRequest = ExtractTargetRequest,
+> extends SubmitCallOptions {
+  options?: ExtractDocumentsOptions;
+  target?: TTarget;
+  callbacks?: CallbackSpec[];
+}
+
 type AnySubmitResult<TDocument> =
   AutoSubmitResult<TDocument> | RawServiceResult | PresignedUrlConvertDocumentResponse;
 
@@ -178,6 +223,8 @@ export class DoclingClient<TDocument = DoclingDocument> {
     this.#apiKey = options.apiKey ?? '';
     this.#headers = {
       accept: 'application/json',
+      [ACCEPT_DOCLING_EXTRACTION_VERSION_HEADER.toLowerCase()]:
+        EXTRACTION_RESULT_VERSION,
       ...normalizeHeaders(options.headers),
       ...(options.acceptDocumentVersion === undefined
         ? {}
@@ -1042,6 +1089,323 @@ export class DoclingClient<TDocument = DoclingDocument> {
     return job.result(waitOptions);
   }
 
+  /**
+   * Extracts structured data from one source. Like `convert()`, the client picks
+   * the result target: it tries a presigned target, downloads the result file
+   * and falls back to an in-body target when the server rejects the presigned
+   * one. Arrays and connector sources are rejected; use `extractAll()` for them.
+   */
+  async extract(
+    source: ConversionSourceInput,
+    spec: ExtractionSpec,
+    options: ExtractOptions = {}
+  ): Promise<DocumentExtractionResult> {
+    if (
+      Array.isArray(source) ||
+      (isRecord(source) &&
+        'kind' in source &&
+        !['file', 'http'].includes(source.kind as string))
+    ) {
+      throw new DoclingProtocolError(
+        'extract() takes one file, URL, binary, file source or HTTP source; ' +
+          'use extractAll() for several sources or connector sources.'
+      );
+    }
+    validateMaxFileSize(options.maxFileSize);
+    const extractOptions = applyExtractPageRange(options.options, options.pageRange);
+    const plan = await planExtractSource(source, options.signal);
+    const skipped =
+      plan.normalized === undefined
+        ? null
+        : preflightFileSize(plan.normalized, options.maxFileSize);
+    let document: DocumentExtractionResult;
+    if (skipped !== null) {
+      document = localExtraction(plan.descriptor.filename, 'skipped', [
+        extractionUserError(skipped, 'policy'),
+      ]);
+    } else {
+      const item = await extractItemFromPlan(plan, options.signal);
+      const job = await this.#submitExtractJob(
+        [item],
+        spec,
+        extractOptions,
+        undefined,
+        options,
+        true
+      );
+      const response = await job.result(options);
+      document = fromWireExtraction(singleExtractionDocument(response));
+    }
+    if (
+      (options.raisesOnError ?? true) &&
+      !['success', 'partial_success'].includes(document.status)
+    ) {
+      throw new DoclingExtractionError(extractionFailureMessage(document));
+    }
+    return document;
+  }
+
+  /**
+   * Extracts from many sources, one job per source, and yields each job's
+   * documents as it completes (completion order). A connector source yields all
+   * of its documents; a failing source yields one `failure` result instead of
+   * ending the iteration; a local file over `maxFileSize` yields `skipped`.
+   */
+  async *extractAll(
+    sources: Iterable<ExtractSourceInput> | AsyncIterable<ExtractSourceInput>,
+    spec: ExtractionSpec,
+    options: ExtractAllOptions = {}
+  ): AsyncGenerator<DocumentExtractionResult> {
+    validateMaxFileSize(options.maxFileSize);
+    const extractOptions = applyExtractPageRange(options.options, options.pageRange);
+    const maxInFlight = validateConcurrency(
+      options.maxConcurrency ?? this.#maxConcurrency
+    );
+    for await (const completed of boundedOutcomes(
+      sources,
+      async (source, _index, signal) => {
+        const plan = await planExtractSource(source, signal);
+        const skipped =
+          plan.normalized === undefined
+            ? null
+            : preflightFileSize(plan.normalized, options.maxFileSize);
+        if (skipped !== null) {
+          return [
+            localExtraction(plan.descriptor.filename, 'skipped', [
+              extractionUserError(skipped, 'policy'),
+            ]),
+          ];
+        }
+        const item = await extractItemFromPlan(plan, signal);
+        const job = await this.#submitExtractJob(
+          [item],
+          spec,
+          extractOptions,
+          undefined,
+          { ...options, signal },
+          true
+        );
+        // Same websocket cap as submitAndRetrieveEach().
+        const response = await job.result({
+          ...options,
+          ...(maxInFlight > 64 &&
+          this.#statusWatcher === 'websocket' &&
+          options.statusWatcher === undefined
+            ? { statusWatcher: 'polling' as const }
+            : {}),
+          signal,
+        });
+        return requireExtractResponse(response).documents.map(fromWireExtraction);
+      },
+      {
+        maxInFlight,
+        ordered: false,
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
+      }
+    )) {
+      if (completed.outcome instanceof Error) {
+        const input = fallbackInput(completed.item as ConversionSourceInput);
+        yield localExtraction(input.filename, 'failure', [
+          extractionUserError(completed.outcome.message, 'unknown'),
+        ]);
+      } else {
+        yield* completed.outcome;
+      }
+    }
+  }
+
+  /**
+   * Submits extraction as a job. Without `target` the client first tries a
+   * presigned target and falls back to in-body, so the result type depends on
+   * the target the server accepted. `source` accepts one item or an array.
+   */
+  async submitExtract<TTarget extends ExtractTargetRequest>(
+    source: ExtractSourceInput | ExtractSourceInput[],
+    spec: ExtractionSpec,
+    options: SubmitExtractOptions<TTarget> & { target: TTarget }
+  ): Promise<DoclingJob<ExtractResultForTarget<TTarget>>>;
+  async submitExtract(
+    source: ExtractSourceInput | ExtractSourceInput[],
+    spec: ExtractionSpec,
+    options?: SubmitExtractOptions
+  ): Promise<DoclingJob<AutoExtractResult>>;
+  async submitExtract(
+    source: ExtractSourceInput | ExtractSourceInput[],
+    spec: ExtractionSpec,
+    options: SubmitExtractOptions = {}
+  ): Promise<DoclingJob<ExtractJobResult>> {
+    const items: ExtractSourceRequestInput[] = [];
+    for (const single of Array.isArray(source) ? source : [source]) {
+      items.push(
+        await extractItemFromPlan(
+          await planExtractSource(single, options.signal),
+          options.signal
+        )
+      );
+    }
+    return this.#submitExtractJob(
+      items,
+      spec,
+      options.options ?? {},
+      options.target,
+      options,
+      false
+    );
+  }
+
+  async #submitExtractJob(
+    items: ExtractSourceRequestInput[],
+    spec: ExtractionSpec,
+    options: ExtractDocumentsOptions,
+    target: ExtractTargetRequest | undefined,
+    requestOptions: SubmitCallOptions & { callbacks?: CallbackSpec[] },
+    materializePresigned: boolean
+  ): Promise<DoclingJob<ExtractJobResult>> {
+    // No target: try the presigned target first, as convert() does.
+    const request = buildExtractRequest(
+      items,
+      spec,
+      options,
+      target ?? { kind: 'presigned_url' },
+      requestOptions.callbacks
+    );
+    try {
+      return await this.#postExtractRequest(
+        request,
+        requestOptions,
+        materializePresigned
+      );
+    } catch (error) {
+      if (target !== undefined || !shouldFallbackFromPresigned(error)) {
+        throw error;
+      }
+      try {
+        return await this.#postExtractRequest(
+          { ...request, target: { kind: 'inbody' } },
+          requestOptions,
+          materializePresigned
+        );
+      } catch (fallbackError) {
+        throw combineInBodyFallbackError(error, fallbackError);
+      }
+    }
+  }
+
+  async #postExtractRequest(
+    request: ExtractSourcesRequest,
+    options: SubmitCallOptions,
+    materializePresigned: boolean
+  ): Promise<DoclingJob<ExtractJobResult>> {
+    throwIfAborted(options.signal);
+    const status = parseTaskStatus(
+      await this.#request<unknown>('POST', '/v1/extract/source/async', {
+        body: serializeExtractRequest(request),
+        headers: options.headers,
+        signal: options.signal,
+      })
+    );
+    return new DoclingJob(
+      this,
+      status,
+      this.#extractResultLoader(
+        request.target ?? { kind: 'inbody' },
+        materializePresigned
+      )
+    );
+  }
+
+  #extractResultLoader(
+    target: ExtractTargetRequest,
+    materializePresigned: boolean
+  ): ResultLoader<ExtractJobResult> {
+    if (target.kind === 'presigned_url') {
+      return materializePresigned
+        ? async (taskId, lastStatus, signal) =>
+            this.#materializePresignedExtraction(
+              await this.#fetchPresignedResult(taskId, lastStatus, signal),
+              signal
+            )
+        : (taskId, lastStatus, signal) =>
+            this.#fetchPresignedResult(taskId, lastStatus, signal);
+    }
+    if (target.kind !== 'inbody') {
+      return (taskId, lastStatus, signal) =>
+        this.#fetchCountsResult(taskId, lastStatus, signal);
+    }
+    return async (taskId, lastStatus, signal) =>
+      parseExtractDocumentResponse(
+        await this.#fetchJsonResult(taskId, lastStatus, signal)
+      );
+  }
+
+  /**
+   * Downloads the extraction result files and rebuilds the in-body response. A
+   * file that cannot be downloaded or parsed gives a `failure` document, so the
+   * other documents of the task stay available.
+   */
+  async #materializePresignedExtraction(
+    response: PresignedUrlConvertResponse,
+    signal?: AbortSignal
+  ): Promise<ExtractDocumentResponse> {
+    const documents: ExtractionDocumentResult[] = [];
+    for (const item of response.documents) {
+      const artifact = selectExtractionArtifact(item);
+      if (artifact === undefined) {
+        // The server also writes a result file for a failed extraction, so a
+        // successful document without one is an incomplete result.
+        documents.push(
+          ['success', 'partial_success'].includes(item.status)
+            ? extractionDocumentFromItem(
+                item,
+                "Presigned result item has no 'extraction' artifact."
+              )
+            : extractionDocumentFromItem(item)
+        );
+        continue;
+      }
+      let bytes: Uint8Array;
+      try {
+        bytes = await this.#artifactDownloader.download(artifact.uri, signal);
+      } catch (error) {
+        if (signal?.aborted === true || isAbortError(error)) {
+          throw signal?.reason ?? error;
+        }
+        documents.push(
+          extractionDocumentFromItem(
+            item,
+            error instanceof Error ? error.message : String(error)
+          )
+        );
+        continue;
+      }
+      try {
+        documents.push(
+          parseExtractionDocumentResult(
+            JSON.parse(new TextDecoder().decode(bytes)) as unknown,
+            'extraction result'
+          )
+        );
+      } catch (error) {
+        documents.push(
+          extractionDocumentFromItem(
+            item,
+            'The extraction result file is not a valid extraction result ' +
+              `(${error instanceof Error ? error.message : String(error)}).`
+          )
+        );
+      }
+    }
+    return {
+      version: EXTRACTION_RESULT_VERSION,
+      documents,
+      processing_time: response.processing_time,
+      num_converted: response.num_converted,
+      num_succeeded: response.num_succeeded,
+      num_partially_succeeded: response.num_partially_succeeded,
+      num_failed: response.num_failed,
+    };
+  }
+
   #submitWithAutoTarget(
     request: ConvertSourcesRequest,
     options: SubmitCallOptions
@@ -1469,7 +1833,7 @@ function parseTaskStatus(value: unknown): TaskStatusResponse {
   if (typeof value.task_id !== 'string' || value.task_id === '') {
     throw schemaMismatch('Docling task status is missing task_id');
   }
-  if (!['convert', 'chunk'].includes(String(value.task_type))) {
+  if (!['convert', 'chunk', 'extract'].includes(String(value.task_type))) {
     throw schemaMismatch('Docling task status is missing task_type');
   }
   if (
@@ -1772,6 +2136,7 @@ function parsePresignedResponse(value: unknown): PresignedUrlConvertResponse {
           'dclx',
           'resource_bundle',
           'chunks',
+          'extraction',
         ].includes(String(artifact.artifact_type))
       ) {
         throw schemaMismatch(`${artifactPath}.artifact_type is unsupported`);
@@ -2749,4 +3114,409 @@ async function* mapSourcesToItems(
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+// ---------------------------------------------------------------------------
+// Extraction (Docling service v2.159.0)
+// ---------------------------------------------------------------------------
+
+type ExtractSourcePlan =
+  | {
+      descriptor: ConversionInput;
+      item: ExtractSourceRequestInput;
+      normalized?: undefined;
+    }
+  | {
+      descriptor: ConversionInput;
+      normalized: NormalizedSource;
+      item?: undefined;
+    };
+
+const EXTRACT_TARGET_KINDS = new Set([
+  'inbody',
+  's3',
+  'azure_blob',
+  'google_cloud_storage',
+  'google_drive',
+  'presigned_url',
+]);
+
+const EXTRACTION_VALIDATION_STATUSES = new Set([
+  'not_requested',
+  'not_run',
+  'passed',
+  'failed',
+]);
+
+const VLM_STOP_REASONS = new Set([
+  'length',
+  'stop_sequence',
+  'end_of_sequence',
+  'content_filter',
+  'repetition',
+  'inference_error',
+  'unspecified',
+]);
+
+/**
+ * Decides how one extraction source reaches the wire. URLs and prebuilt source
+ * items are sent as they are; local paths and binaries are normalized first so
+ * their size is known before the whole file is base64-encoded.
+ */
+async function planExtractSource(
+  source: ExtractSourceInput,
+  signal?: AbortSignal
+): Promise<ExtractSourcePlan> {
+  throwIfAborted(signal);
+  // Not normalizeSourceInput(): its ZIP error names the convert endpoint.
+  if (typeof source === 'string' && /^https?:\/\//i.test(source)) {
+    return {
+      descriptor: fallbackInput(source),
+      item: { kind: 'http', url: source, headers: {} },
+    };
+  }
+  if (source instanceof URL) {
+    return {
+      descriptor: fallbackInput(source),
+      item: { kind: 'http', url: source.toString(), headers: {} },
+    };
+  }
+  if (isRecord(source) && typeof source.kind === 'string') {
+    return {
+      descriptor: fallbackInput(source as unknown as ConversionSourceInput),
+      item: structuredClone(source) as ExtractSourceRequestInput,
+    };
+  }
+  const normalized = await normalizeSourceInput(
+    source as ConversionSourceInput,
+    signal
+  );
+  return { descriptor: normalized.descriptor, normalized };
+}
+
+async function extractItemFromPlan(
+  plan: ExtractSourcePlan,
+  signal?: AbortSignal
+): Promise<ExtractSourceRequestInput> {
+  if (plan.normalized === undefined) {
+    return plan.item;
+  }
+  // Extraction accepts JSON sources only, so a multipart source is base64-encoded.
+  return plan.normalized.kind === 'json'
+    ? plan.normalized.source
+    : fileSourceFromBlob(plan.normalized, signal);
+}
+
+function extractionUserError(message: string, category: FailureCategory): ErrorItem {
+  return {
+    component_type: 'user_input',
+    module_name: '@docling/docling-client',
+    error_message: message,
+    category,
+  };
+}
+
+function localExtraction(
+  filename: string,
+  status: DocumentExtractionResult['status'],
+  errors: ErrorItem[],
+  items: ExtractionItem[] = []
+): DocumentExtractionResult {
+  return {
+    input: { filename, source: filename, format: guessInputFormat(filename) },
+    status,
+    errors,
+    items,
+  };
+}
+
+function fromWireExtraction(
+  document: ExtractionDocumentResult
+): DocumentExtractionResult {
+  return localExtraction(
+    document.filename,
+    document.status,
+    document.errors,
+    document.items
+  );
+}
+
+function isExtractDocumentResponse(value: unknown): value is ExtractDocumentResponse {
+  return (
+    isRecord(value) &&
+    typeof value.version === 'string' &&
+    Array.isArray(value.documents)
+  );
+}
+
+function requireExtractResponse(response: ExtractJobResult): ExtractDocumentResponse {
+  if (!isExtractDocumentResponse(response)) {
+    throw new DoclingExtractionError(
+      'In-body extraction result expected but the server returned a storage ' +
+        'result; use submitExtract() for storage targets.'
+    );
+  }
+  return response;
+}
+
+function singleExtractionDocument(
+  response: ExtractJobResult
+): ExtractionDocumentResult {
+  const { documents } = requireExtractResponse(response);
+  const [document] = documents;
+  if (documents.length !== 1 || document === undefined) {
+    throw new DoclingExtractionError(
+      `extract() expected a single document but the source expanded to ${documents.length}; ` +
+        'use extractAll() for archive sources.'
+    );
+  }
+  return document;
+}
+
+function extractionFailureMessage(document: DocumentExtractionResult): string {
+  const errors = document.errors.map(error => error.error_message);
+  for (const item of document.items) {
+    const scope =
+      item.scope.kind === 'page' ? `page ${item.scope.page_no}` : 'document';
+    errors.push(...item.errors.map(error => `${scope}: ${error.error_message}`));
+  }
+  const prefix = `Extraction failed for ${document.input.filename} with status ${document.status}`;
+  return errors.length === 0 ? `${prefix}.` : `${prefix}. Errors: ${errors.join('; ')}`;
+}
+
+/**
+ * Builds the result of a document that has no readable result file. Without a
+ * message the status and errors of the server are kept; with one the document
+ * is a failure, because the server has a result the client cannot get.
+ */
+function extractionDocumentFromItem(
+  item: DocumentArtifactItem,
+  message?: string
+): ExtractionDocumentResult {
+  const errors = [...item.errors];
+  let status = item.status;
+  if (message !== undefined) {
+    status = 'failure';
+    errors.push(extractionUserError(message, 'unknown'));
+  }
+  return {
+    version: EXTRACTION_RESULT_VERSION,
+    source_index: item.source_index,
+    source_uri: item.source_uri,
+    filename: item.filename,
+    status,
+    errors,
+    items: [],
+  };
+}
+
+function buildExtractRequest(
+  items: ExtractSourceRequestInput[],
+  spec: ExtractionSpec,
+  options: ExtractDocumentsOptions,
+  target: ExtractTargetRequest,
+  callbacks: CallbackSpec[] | undefined
+): ExtractSourcesRequest {
+  validateExtractionSpec(spec);
+  validateExtractSources(items);
+  validateExtractOptions(options, spec);
+  validateExtractTarget(target);
+  validateCallbacks(callbacks);
+  return {
+    extraction_spec: spec,
+    sources: items as ExtractSourceRequestItem[],
+    options,
+    target,
+    callbacks: callbacks ?? [],
+  };
+}
+
+function validateExtractSources(items: ExtractSourceRequestInput[]): void {
+  if (!Array.isArray(items) || items.length === 0) {
+    throw new DoclingProtocolError('Extraction requires at least one source');
+  }
+  for (const source of items) {
+    if (!isRecord(source) || typeof source.kind !== 'string' || source.kind === '') {
+      throw new DoclingProtocolError('Extraction source kind must not be empty');
+    }
+    validateKnownConnector(source as { kind: string }, 'source');
+    let name = '';
+    if (source.kind === 'file') {
+      if (
+        !hasNonEmptyString(source.filename) ||
+        !hasNonEmptyString(source.base64_string)
+      ) {
+        throw new DoclingProtocolError(
+          'File source filename and base64_string are required'
+        );
+      }
+      name = source.filename;
+    } else if (source.kind === 'http') {
+      name = parseHttpUrl(source.url, 'HTTP source').pathname;
+    }
+    // Checked by name only: office formats are ZIP containers too.
+    if (name.toLowerCase().endsWith('.zip')) {
+      throw new DoclingProtocolError(
+        'ZIP archives are not accepted as extraction sources'
+      );
+    }
+  }
+}
+
+function validateExtractTarget(target: ExtractTargetRequest): void {
+  if (
+    !isRecord(target) ||
+    typeof target.kind !== 'string' ||
+    !EXTRACT_TARGET_KINDS.has(target.kind)
+  ) {
+    throw new DoclingProtocolError(
+      `Unsupported Docling extraction target: ${String(
+        isRecord(target) ? target.kind : target
+      )}`
+    );
+  }
+  validateKnownConnector(target, 'target');
+}
+
+/** Drops null/undefined top-level fields, like Python's `exclude_none`. */
+function withoutNullish<T extends object>(value: T): T {
+  return Object.fromEntries(
+    Object.entries(value).filter(([, field]) => field !== undefined && field !== null)
+  ) as T;
+}
+
+function serializeExtractRequest(
+  request: ExtractSourcesRequest
+): Record<string, unknown> {
+  return {
+    extraction_spec: withoutNullish(structuredClone(request.extraction_spec)),
+    sources: structuredClone(request.sources),
+    options: withoutNullish(structuredClone(request.options ?? {})),
+    target: structuredClone(request.target ?? { kind: 'inbody' }),
+    callbacks: structuredClone(request.callbacks ?? []),
+  };
+}
+
+function parseExtractDocumentResponse(value: unknown): ExtractDocumentResponse {
+  const counts = parseCountsResponse(value);
+  if (!isRecord(value) || !Array.isArray(value.documents)) {
+    throw schemaMismatch('Docling extraction result must contain documents');
+  }
+  if (value.version !== undefined) {
+    requireString(value.version, 'version');
+  }
+  return {
+    ...counts,
+    version: (value.version as string | undefined) ?? EXTRACTION_RESULT_VERSION,
+    documents: value.documents.map((document, index) =>
+      parseExtractionDocumentResult(document, `documents[${index}]`)
+    ),
+  };
+}
+
+function parseExtractionDocumentResult(
+  value: unknown,
+  path: string
+): ExtractionDocumentResult {
+  if (!isRecord(value)) {
+    throw schemaMismatch(`${path} must be an object`);
+  }
+  if (value.version !== undefined) {
+    requireString(value.version, `${path}.version`);
+  }
+  requireInteger(value.source_index, `${path}.source_index`);
+  if (value.source_index < 0) {
+    throw schemaMismatch(`${path}.source_index must not be negative`);
+  }
+  requireString(value.source_uri, `${path}.source_uri`);
+  requireString(value.filename, `${path}.filename`);
+  requireConversionStatus(value.status, `${path}.status`);
+  const itemsValue = value.items ?? [];
+  if (!Array.isArray(itemsValue)) {
+    throw schemaMismatch(`${path}.items must be an array`);
+  }
+  return {
+    version: (value.version as string | undefined) ?? EXTRACTION_RESULT_VERSION,
+    source_index: value.source_index,
+    source_uri: value.source_uri,
+    filename: value.filename,
+    status: value.status as ExtractionDocumentResult['status'],
+    errors: parseErrors(value.errors),
+    items: itemsValue.map((item, index) =>
+      parseExtractionItem(item, `${path}.items[${index}]`)
+    ),
+  };
+}
+
+function parseExtractionItem(value: unknown, path: string): ExtractionItem {
+  if (!isRecord(value)) {
+    throw schemaMismatch(`${path} must be an object`);
+  }
+  validateOptionalRecordOrNull(value.extracted_data, `${path}.extracted_data`);
+  validateOptionalNullableString(value.raw_text, `${path}.raw_text`);
+  const validationStatus = value.validation_status ?? 'not_requested';
+  if (!EXTRACTION_VALIDATION_STATUSES.has(String(validationStatus))) {
+    throw schemaMismatch(`${path}.validation_status is unsupported`);
+  }
+  return {
+    scope: parseExtractionScope(value.scope, `${path}.scope`),
+    extracted_data: (value.extracted_data as ExtractionItem['extracted_data']) ?? null,
+    raw_text: (value.raw_text as string | null | undefined) ?? null,
+    errors: parseErrors(value.errors),
+    validation_status: validationStatus as ExtractionItem['validation_status'],
+    inference_metadata:
+      value.inference_metadata === undefined || value.inference_metadata === null
+        ? null
+        : parseVlmInferenceMetadata(
+            value.inference_metadata,
+            `${path}.inference_metadata`
+          ),
+  };
+}
+
+function parseExtractionScope(value: unknown, path: string): ExtractionItem['scope'] {
+  if (!isRecord(value)) {
+    throw schemaMismatch(`${path} must be an object`);
+  }
+  if (value.kind === 'document') {
+    return { kind: 'document' };
+  }
+  if (value.kind === 'page') {
+    requireInteger(value.page_no, `${path}.page_no`);
+    if (value.page_no < 1) {
+      throw schemaMismatch(`${path}.page_no must be at least 1`);
+    }
+    return { kind: 'page', page_no: value.page_no };
+  }
+  throw schemaMismatch(`${path}.kind is unsupported`);
+}
+
+function parseVlmInferenceMetadata(
+  value: unknown,
+  path: string
+): NonNullable<ExtractionItem['inference_metadata']> {
+  if (!isRecord(value)) {
+    throw schemaMismatch(`${path} must be an object`);
+  }
+  if (value.generation_time !== undefined) {
+    requireFiniteNumber(value.generation_time, `${path}.generation_time`);
+  }
+  for (const field of ['num_tokens', 'input_tokens', 'output_tokens']) {
+    validateOptionalNullableInteger(value[field], `${path}.${field}`);
+  }
+  validateOptionalRecordOrNull(value.usage, `${path}.usage`);
+  const stopReason = value.stop_reason ?? 'unspecified';
+  if (!VLM_STOP_REASONS.has(String(stopReason))) {
+    throw schemaMismatch(`${path}.stop_reason is unsupported`);
+  }
+  return {
+    generation_time: (value.generation_time as number | undefined) ?? -1,
+    num_tokens: (value.num_tokens as number | null | undefined) ?? null,
+    input_tokens: (value.input_tokens as number | null | undefined) ?? null,
+    output_tokens: (value.output_tokens as number | null | undefined) ?? null,
+    usage: (value.usage as ExtractionItem['extracted_data']) ?? null,
+    stop_reason: stopReason as NonNullable<
+      ExtractionItem['inference_metadata']
+    >['stop_reason'],
+  };
 }

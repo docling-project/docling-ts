@@ -148,6 +148,12 @@ export class DoclingArtifactDownloadError extends DoclingError {}
 
 export class DoclingConversionError extends DoclingError {}
 
+/**
+ * Raised when a single extraction completes with failure, or when a
+ * single-source `extract()` unexpectedly fanned out to multiple documents.
+ */
+export class DoclingExtractionError extends DoclingError {}
+
 export class DoclingBatchConversionError extends DoclingError {
   readonly failures: Error[];
 

@@ -525,6 +525,9 @@ export interface CallbackSpec {
 export type ProgressKind =
   'set_num_docs' | 'update_processed' | 'document_completed' | 'task_completed';
 
+/** Processing steps that report model usage. */
+export type ModelUsageStep = 'extraction';
+
 export interface BaseProgress {
   kind: ProgressKind;
 }
@@ -549,6 +552,22 @@ export interface ProgressUpdateProcessed extends BaseProgress {
   docs: ProcessedDocsItem[];
 }
 
+/** Usage of one model in one processing step of a document. */
+export interface ModelUsageItem {
+  /**
+   * A plain string rather than {@link ModelUsageStep}: a receiver must still
+   * parse a payload that names a step added later.
+   */
+  step: string;
+  model?: string | null;
+  /** Model predictions that ran for the document, including the failed ones. */
+  num_predictions: number;
+  num_failed_predictions?: number;
+  /** Sum over the predictions that report the count; null when none does. */
+  input_tokens?: number | null;
+  output_tokens?: number | null;
+}
+
 export interface DocumentCompletedItem {
   source: string;
   status: ConversionStatus;
@@ -560,6 +579,11 @@ export interface DocumentCompletedItem {
   processing_time?: number | null;
   doc_hash?: string | null;
   error?: string | null;
+  /**
+   * One entry for each model step that ran for the document. Null or absent
+   * when the task type does not report model usage.
+   */
+  model_usage?: ModelUsageItem[] | null;
 }
 
 export interface ProgressDocumentCompleted extends BaseProgress {
@@ -722,7 +746,185 @@ export type ChunkSourceOptions =
   | Omit<HybridChunkSourcesRequest, 'sources'>
   | Omit<HierarchicalChunkSourcesRequest, 'sources'>;
 
-export type TaskType = 'convert' | 'chunk';
+/** Any JSON value, as carried by extraction contracts and results. */
+export type JsonValue =
+  string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
+
+/**
+ * What to extract: a validation contract and an optional model-input override.
+ *
+ * At least one of `json_schema` and `native_template` is required.
+ * `json_schema` (JSON Schema Draft 2020-12) always defines output validation.
+ * `native_template` overrides the model input only, in the native template
+ * format of the selected preset, and never affects validation.
+ * `instructions` is free-text guidance added to the prompt.
+ */
+export interface ExtractionSpec {
+  json_schema?: Record<string, JsonValue> | null;
+  native_template?: Record<string, JsonValue> | null;
+  instructions?: string | null;
+}
+
+/** Which payload channel(s) to send the extraction model. */
+export type ChannelSelection = 'auto' | 'image' | 'text' | 'image_and_text';
+
+export type ExtractionOutputMode = 'prompt_only' | 'schema_constrained';
+
+/** When the raw model answer is returned in `raw_text`. */
+export type ExtractionRawTextPolicy = 'on_failure' | 'always';
+
+/**
+ * Operational model configuration for extraction. Every field defaults
+ * server-side, so an empty object means "use server defaults".
+ */
+export interface ExtractDocumentsOptions {
+  /**
+   * `prompt_only` guides the model with the prompt only. `schema_constrained`
+   * also constrains the decoder with `extraction_spec.json_schema`; it requires
+   * `json_schema` and the vLLM API engine. Default: `prompt_only`.
+   */
+  extraction_output_mode?: ExtractionOutputMode;
+  /**
+   * Preset ID naming a registered extraction model (e.g. "default",
+   * "nuextract_2b", "granite_vision_4_1"). Mutually exclusive with
+   * `extraction_custom_config`.
+   */
+  extraction_preset?: string | null;
+  /**
+   * Custom extraction model configuration (model spec and engine options).
+   * Only honored when the operator enables custom config.
+   */
+  extraction_custom_config?: Record<string, unknown> | null;
+  /** Defaults to `auto` server-side (image for PDF/image, text for DOCX/HTML/MD/DCLX). */
+  extraction_input_channels?: ChannelSelection | null;
+  /** Only extract a range of pages (1-based, inclusive). */
+  page_range?: [number, number];
+  /** Default: `on_failure`. */
+  extraction_raw_text?: ExtractionRawTextPolicy;
+}
+
+export type ExtractTargetRequest =
+  | InBodyTarget
+  | S3Target
+  | AzureBlobTarget
+  | GoogleCloudStorageTarget
+  | GoogleDriveTarget
+  | PresignedUrlTarget;
+
+export type KnownExtractSourceRequestItem =
+  | FileSourceRequest
+  | AnyHttpSourceRequest
+  | S3SourceRequest
+  | AzureBlobSourceRequest
+  | GoogleCloudStorageSourceRequest
+  | GoogleDriveSourceRequest;
+
+export type ExtractSourceRequestItem =
+  KnownExtractSourceRequestItem | GenericSourceRequest;
+export type ExtractSourceRequestInput =
+  ExtractSourceRequestItem | Record<string, unknown>;
+
+/** Batch-capable request for asynchronous source extraction. */
+export interface ExtractSourcesRequest<
+  TTarget extends ExtractTargetRequest = ExtractTargetRequest,
+> {
+  extraction_spec: ExtractionSpec;
+  sources: ExtractSourceRequestItem[];
+  options?: ExtractDocumentsOptions;
+  /** Defaults to in-body on the wire. */
+  target?: TTarget;
+  callbacks?: CallbackSpec[];
+}
+
+/** Version of the extraction result schema carried by this client. */
+export const EXTRACTION_RESULT_VERSION = '1.0.0';
+
+export interface DocumentScope {
+  kind: 'document';
+}
+
+export interface PageScope {
+  kind: 'page';
+  /** 1-based page number. */
+  page_no: number;
+}
+
+export type ExtractionScope = DocumentScope | PageScope;
+
+/**
+ * Outcome of validating one item against the spec's `json_schema`:
+ * `not_requested` (no schema), `not_run` (inference or JSON parsing failed
+ * first), `passed` or `failed`.
+ */
+export type ExtractionValidationStatus =
+  'not_requested' | 'not_run' | 'passed' | 'failed';
+
+export type VlmStopReason =
+  | 'length'
+  | 'stop_sequence'
+  | 'end_of_sequence'
+  | 'content_filter'
+  | 'repetition'
+  | 'inference_error'
+  | 'unspecified';
+
+/** Backend inference telemetry; absent for items with no model prediction. */
+export interface VlmInferenceMetadata {
+  /** Seconds; -1 when unknown. */
+  generation_time: number;
+  num_tokens?: number | null;
+  input_tokens?: number | null;
+  output_tokens?: number | null;
+  usage?: Record<string, JsonValue> | null;
+  stop_reason: VlmStopReason;
+}
+
+/** One durable extraction outcome, without source content or image resources. */
+export interface ExtractionItem {
+  scope: ExtractionScope;
+  extracted_data?: Record<string, JsonValue> | null;
+  raw_text?: string | null;
+  errors: ErrorItem[];
+  validation_status: ExtractionValidationStatus;
+  inference_metadata?: VlmInferenceMetadata | null;
+}
+
+/** Extraction envelope owned by one expanded source document. */
+export interface ExtractionDocumentResult {
+  version: string;
+  source_index: number;
+  source_uri: string;
+  filename: string;
+  status: ConversionStatus;
+  errors: ErrorItem[];
+  items: ExtractionItem[];
+}
+
+/** In-body extraction result envelope inside a task result. */
+export interface ExtractionTaskResult {
+  kind: 'ExtractionResult';
+  documents: ExtractionDocumentResult[];
+}
+
+/** In-body extraction response with task-level counts and timing. */
+export interface ExtractDocumentResponse extends OutcomeCounts {
+  version: string;
+  documents: ExtractionDocumentResult[];
+  processing_time: number;
+}
+
+/**
+ * JavaScript counterpart of Python's high-level `DocumentExtractionResult`:
+ * ordered extraction outcomes owned by one input document.
+ */
+export interface DocumentExtractionResult {
+  input: ConversionInput;
+  status: ConversionStatus;
+  errors: ErrorItem[];
+  items: ExtractionItem[];
+}
+
+export type TaskType = 'convert' | 'chunk' | 'extract';
 export type TaskStatus =
   'pending' | 'started' | 'success' | 'failure' | 'partial_success' | 'skipped';
 
@@ -854,7 +1056,8 @@ export type ResultType<TDocument = DoclingDocument> =
   | ZipArchiveResult
   | RemoteTargetResult
   | ChunkedDocumentResult<TDocument>
-  | PresignedArtifactResult;
+  | PresignedArtifactResult
+  | ExtractionTaskResult;
 
 export interface DoclingTaskResult<TDocument = DoclingDocument> extends OutcomeCounts {
   result: ResultType<TDocument>;
@@ -905,7 +1108,8 @@ export type ArtifactType =
   | 'doclang'
   | 'dclx'
   | 'resource_bundle'
-  | 'chunks';
+  | 'chunks'
+  | 'extraction';
 
 export interface ArtifactRef {
   artifact_type: ArtifactType;
@@ -1025,6 +1229,27 @@ export type BatchResultForTarget<TTarget extends BatchTarget> =
   TTarget extends PresignedUrlTarget
     ? PresignedUrlConvertResponse
     : PresignedUrlConvertDocumentResponse;
+
+/** Sources accepted by `extract()`: one that cannot expand into many documents. */
+export type SingleExtractSource = ConversionSourceInput;
+
+/** Sources accepted by `extractAll()` and `submitExtract()`, including connector items. */
+export type ExtractSourceInput = ConversionSourceInput | ExtractSourceRequestInput;
+
+/** Result of an extraction job whose target the client chose automatically. */
+export type AutoExtractResult = ExtractDocumentResponse | PresignedUrlConvertResponse;
+
+export type ExtractResultForTarget<TTarget extends ExtractTargetRequest> =
+  TTarget extends InBodyTarget
+    ? ExtractDocumentResponse
+    : TTarget extends PresignedUrlTarget
+      ? PresignedUrlConvertResponse
+      : PresignedUrlConvertDocumentResponse;
+
+export type ExtractJobResult =
+  | ExtractDocumentResponse
+  | PresignedUrlConvertResponse
+  | PresignedUrlConvertDocumentResponse;
 
 export type InBodyConversionResponse<TDocument = DoclingDocument> =
   ConvertDocumentResponse<TDocument> | ChunkDocumentResponse<TDocument>;
