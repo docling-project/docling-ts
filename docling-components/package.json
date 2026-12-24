@@ -101,7 +101,7 @@
     "prettier": "3.10.3",
     "publint": "^0.3.24",
     "tsup": "9.0.0",
-    "typescript": "6.0.3",
+    "typescript": "7.1.2",
     "typescript-eslint": "8.75.0",
     "vitest": "5.1.2"
   }
